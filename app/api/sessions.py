@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -82,10 +82,23 @@ async def bulk_delete_sessions(
 @router.get("/api/sessions/{session_id}")
 async def get_session(
     session_id: str,
+    limit: int | None = None,
+    since: str | None = None,
     conn: sqlite3.Connection = Depends(get_conn),
     settings: Settings = Depends(get_app_settings),
 ) -> dict:
-    return SessionService(conn, settings).load_full(session_id)
+    """Full session payload; optional ?limit=N / ?since=<message_id> bound it.
+
+    Both params are additive (SAGE-PERF-05 residual slice): omitting them
+    reproduces the historical full response exactly. ``messages_total`` in
+    the body reports the visible message count so clients can detect a
+    truncated window or pull deltas after reconnects.
+    """
+    if limit is not None and limit <= 0:
+        raise HTTPException(422, "limit must be a positive integer")
+    return SessionService(conn, settings).load_full(
+        session_id, limit=limit, since=since
+    )
 
 
 @router.post("/api/sessions/{session_id}/files", response_model=Session)
