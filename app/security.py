@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import time
 from urllib.parse import quote
 
 COOKIE = "sage_auth"
@@ -9,9 +10,42 @@ COOKIE = "sage_auth"
 # paths the login flow itself needs, always reachable with auth off
 OPEN_PREFIXES = ("/api/health", "/api/login", "/api/logout", "/login", "/auth/")
 
+_FAILED_LOGINS = 5
+_FAILED_WINDOW_SECONDS = 60.0
+_failed_attempts: dict[str, list[float]] = {}
+
 
 def token_for(password: str) -> str:
     return hmac.new(password.encode(), b"sage-auth", "sha256").hexdigest()
+
+
+def cookie_headers(scope) -> str:
+    return "; ".join(
+        value.decode("latin1", "replace")
+        for name, value in (scope.get("headers") or [])
+        if name == b"cookie"
+    )
+
+
+def _recent_failures(key: str, now: float) -> list[float]:
+    hits = [t for t in _failed_attempts.get(key, []) if now - t < _FAILED_WINDOW_SECONDS]
+    if hits:
+        _failed_attempts[key] = hits
+    else:
+        _failed_attempts.pop(key, None)
+    return hits
+
+
+def login_is_throttled(key: str) -> bool:
+    return len(_recent_failures(key, time.monotonic())) >= _FAILED_LOGINS
+
+
+def record_login_failure(key: str) -> None:
+    _failed_attempts.setdefault(key, []).append(time.monotonic())
+
+
+def clear_login_failures(key: str) -> None:
+    _failed_attempts.pop(key, None)
 
 
 class SecurityHeadersMiddleware:
@@ -58,10 +92,13 @@ class AuthMiddleware:
         if path.startswith(OPEN_PREFIXES):
             await self.app(scope, receive, send)
             return
-        headers = dict(scope.get("headers") or [])
-        cookie = headers.get(b"cookie", b"").decode("latin1", "replace")
+        cookie = cookie_headers(scope)
         expected = token_for(self.password)
-        if any(part.split("=", 1) == [COOKIE, expected] for part in cookie.split("; ") if "=" in part):
+        if any(
+            hmac.compare_digest(part.split("=", 1)[1], expected)
+            for part in cookie.split("; ")
+            if part.startswith(COOKIE + "=")
+        ):
             await self.app(scope, receive, send)
             return
         if path.startswith("/api/"):

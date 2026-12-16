@@ -176,7 +176,7 @@ async function loadSessions(){
     if(!d.length){document.getElementById('session-list').innerHTML='';document.getElementById('empty-state').style.display='';return}
     document.getElementById('empty-state').style.display='none';
     document.getElementById('session-list').innerHTML=d.map(s=>`
-      <div class="session_card" data-session="${esc(s.id)}">
+      <div class="session_card" data-session="${esc(s.id)}" tabindex="0" role="link" aria-label="${esc(s.title||s.goal||'Untitled')}">
         <div class="session_card_head">
           <input type="checkbox" class="session_checkbox" data-id="${esc(s.id)}" onclick="event.stopPropagation()">
           <div class="session_card_title">${esc(s.title||s.goal||'Untitled')}</div>
