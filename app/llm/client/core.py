@@ -84,14 +84,40 @@ class SageOllamaClient(LLMClient):
 
     # -- Sage inflight compat (used by SessionService.turn) --
     def begin_inflight(self, session_id: str) -> asyncio.Event:
-        entry = self._inflight.get(session_id)
-        if entry is None:
-            entry = {"event": asyncio.Event(), "active": True}
-            self._inflight[session_id] = entry
+        # Always mint a FRESH entry+Event for each turn. A cancelled
+        # predecessor leaves its entry behind until its (possibly still
+        # stalled) finally runs end_inflight; handing that same, already-set
+        # Event to a successor turn made the new turn raise
+        # GenerationCancelled on its first chunk -- stopping one generation
+        # poisoned the next one.
+        entry: dict[str, Any] = {"event": asyncio.Event(), "active": True}
+        try:
+            entry["owner"] = asyncio.current_task()
+        except RuntimeError:
+            # no running loop (sync/test callers): ownership stays untracked
+            entry["owner"] = None
+        self._inflight[session_id] = entry
         return entry["event"]
 
     def end_inflight(self, session_id: str) -> None:
-        self._inflight.pop(session_id, None)
+        entry = self._inflight.get(session_id)
+        if entry is None:
+            return
+        # Only the task that began this turn may retire it. A cancelled turn
+        # that is still unwinding (stalled read, nested tool call) must not
+        # pop the bookkeeping of a NEWER turn that already superseded its
+        # entry; untracked owners (sync callers) keep the old pop-anyway
+        # behaviour so plain begin/end pairs still clean up.
+        owner = entry.get("owner")
+        if owner is None:
+            self._inflight.pop(session_id, None)
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if current is owner:
+            self._inflight.pop(session_id, None)
 
     def is_inflight(self, session_id: str) -> bool:
         entry = self._inflight.get(session_id)
@@ -260,6 +286,7 @@ class SageOllamaClient(LLMClient):
                 )
             try:
                 attempt_yielded = False
+                attempt_done_seen = False
                 async for chunk in self._run_attempt(
                     messages=messages,
                     tools=tools,
@@ -282,23 +309,53 @@ class SageOllamaClient(LLMClient):
                     yield chunk
                     if chunk.reset:
                         attempt_yielded = True
-                if silent_empty_done and not yielded_any_content:
+                    if chunk.done:
+                        attempt_done_seen = True
+                if silent_empty_done:
+                    # the FINAL attempt finished with nothing to show. Burn
+                    # retries while any remain; when earlier attempts already
+                    # streamed partial text, the loop top emits the reset
+                    # marker so consumer buffers clear before the fresh try.
                     if _ < self.config.max_retries - 1:
-                        # retry on a fresh attempt; the empty one produced
-                        # nothing visible so no reset marker is needed
                         last_error = ProviderError(
                             "upstream",
                             "The model returned an empty response. Retrying.",
                         )
                         continue
-                    # last retry still silent: fall through to the terminal
-                    # error chunk below so the turn ends with a visible error
+                    # No retries left and the final attempt was still silent.
+                    # Fall through to the terminal error chunk below so the
+                    # turn ALWAYS ends with a visible signal -- including
+                    # after a reset invalidated earlier partial text. Without
+                    # this the generator returned silently: the learner saw
+                    # truncated prose, no error, and turn.py persisted
+                    # nothing (done with message_id=None).
                     last_error = ProviderError(
                         "upstream",
                         "The model returned an empty response.",
                     )
                     break
-                return
+                if attempt_done_seen:
+                    # clean completion: the done chunk already reached the
+                    # consumer above, so the turn ends with its terminal
+                    # signal and nothing more to say
+                    return
+                # the attempt's stream closed WITHOUT ever relaying a done
+                # chunk (upstream dropped the connection mid-generation).
+                # returning here silently would leave the learner staring at
+                # truncated prose with no error -- the same content-loss
+                # failure class as the reset bug above. burn a retry while
+                # any remain, otherwise end on the terminal error chunk.
+                if _ < self.config.max_retries - 1:
+                    last_error = ProviderError(
+                        "upstream",
+                        "The model's stream ended before completion. Retrying.",
+                    )
+                    continue
+                last_error = ProviderError(
+                    "upstream",
+                    "The model's stream ended before completion.",
+                )
+                break
             except _FeatureUnsupportedError as exc:
                 if exc.feature not in attempt.disabled_features():
                     attempt = attempt.without(exc.feature)
