@@ -562,6 +562,13 @@ function render_inline_citations(text) {
   });
   return { text, out, chips };
 }
+// URL scheme allowlist: only http/https/mailto absolute schemes, or relative
+// references (no scheme prefix before the first '/' or '?'). Blocklists miss
+// vbscript: and friends, so everything else is stripped. (CodeQL js/incomplete-url-scheme-check)
+function is_safe_url(v) {
+  const m = v.match(/^([a-z][a-z0-9+.-]*):/);
+  return !m || m[1] === 'http' || m[1] === 'https' || m[1] === 'mailto';
+}
 function sanitize_html(html) {
   const template = document.createElement('template');
   template.innerHTML = html;
@@ -573,7 +580,7 @@ function sanitize_html(html) {
       const value = attribute.value.trim().toLowerCase();
       const compact = value.replace(/\s+/g, '');
       const allowed_attribute = name === 'alt' || name === 'class' || name === 'height' || name === 'href' || name === 'rel' || name === 'target' || name === 'title' || name === 'width' || name === 'src';
-      if (!allowed_attribute || name.startsWith('on') || name === 'style' || ((name === 'href' || name === 'src') && (compact.startsWith('javascript:') || compact.startsWith('data:')))) node.removeAttribute(attribute.name);
+      if (!allowed_attribute || name.startsWith('on') || name === 'style' || ((name === 'href' || name === 'src') && !is_safe_url(compact))) node.removeAttribute(attribute.name);
     });
     if (node.tagName === 'A' && (node.getAttribute('target') || '').toLowerCase() === '_blank') {
       node.setAttribute('rel', 'noopener noreferrer');
