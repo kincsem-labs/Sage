@@ -444,7 +444,7 @@ function client_msg_id(){
   return [...bytes].map((byte,index)=>`${byte.toString(16).padStart(2,'0')}${[3,5,7,9].includes(index)?'-':''}`).join('').slice(0,36);
 }
 
-function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function escAttr(s){return esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 
 const box = document.getElementById('messages');
@@ -579,7 +579,10 @@ function sanitize_html(html) {
     if (!allowed_tags.has(node.tagName)) { node.replaceWith(document.createTextNode(node.textContent || '')); return; }
     [...node.attributes].forEach(attribute => {
       const name = attribute.name.toLowerCase();
-      const value = attribute.value.trim().toLowerCase();
+      // Strip C0 controls, space, and DEL before the scheme check: browsers
+      // remove tab/newline characters from URLs, so a naive startsWith check
+      // can be bypassed with values like "java\tscript:".
+      const value = attribute.value.replace(/[\u0000-\u0020\u007f]/g, '').toLowerCase();
       const compact = value.replace(/\s+/g, '');
       const allowed_attribute = name === 'alt' || name === 'class' || name === 'height' || name === 'href' || name === 'rel' || name === 'target' || name === 'title' || name === 'width' || name === 'src';
       if (!allowed_attribute || name.startsWith('on') || name === 'style' || ((name === 'href' || name === 'src') && !is_safe_url(compact))) node.removeAttribute(attribute.name);
@@ -958,7 +961,10 @@ function sanitizeFigureHtml(html) {
   all.forEach((el) => {
     [...el.attributes].forEach((attr) => {
       const name = attr.name.toLowerCase();
-      const value = (attr.value || '').trim().toLowerCase();
+      // Strip C0 controls, space, and DEL before the scheme check: browsers
+      // remove tab/newline characters from URLs, so a naive includes check
+      // can be bypassed with values like "java\tscript:".
+      const value = (attr.value || '').replace(/[\u0000-\u0020\u007f]/g, '').toLowerCase();
       if (name.startsWith('on') || name === 'href' || name === 'xlink:href' || name === 'src' || name === 'srcset') {
         el.removeAttribute(attr.name);
       } else if (name === 'style') {
@@ -2593,7 +2599,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
     const upload_btn = document.getElementById('upload-btn');
     const files_list_el = document.getElementById('files-list');
     let pending_files = [];
-    function esc_html(s){const d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML}
+    function esc_html(s){return String(s==null?'':s).replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
     function fmt_size(b){if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';return(b/1048576).toFixed(1)+' MB'}
     function open_upload_modal(){
       if(!upload_modal) return;

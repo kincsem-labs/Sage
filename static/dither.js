@@ -379,8 +379,13 @@
   function set(obj, path, val) {
     const parts = path.split('.');
     let o = obj;
-    for (let i = 0; i < parts.length - 1; i++) o = o[parts[i]] = o[parts[i]] || {};
-    o[parts[parts.length - 1]] = val;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      // Refuse to walk into or assign prototype-polluting keys.
+      if (part === '__proto__' || part === 'constructor' || part === 'prototype') return;
+      if (i === parts.length - 1) { o[part] = val; return; }
+      o = o[part] = o[part] || {};
+    }
   }
 
   // Shared control bar. `palette` select adds 'extract' (image-derived).

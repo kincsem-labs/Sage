@@ -326,7 +326,7 @@ function client_msg_id(){
   return [...bytes].map((byte,index)=>`${byte.toString(16).padStart(2,'0')}${[3,5,7,9].includes(index)?'-':''}`).join('').slice(0,36);
 }
 
-function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 
 const PHASE_LABELS={setup:'Getting started',probe:'Diagnostic',plan:'Planning',teach:'Teaching',check:'Quick check',remediate:'Reviewing',final_quiz:'Final quiz',complete:'Complete'};
 
@@ -359,7 +359,10 @@ function sanitize_html(html){
     if(!allowed_tags.has(node.tagName)){node.replaceWith(document.createTextNode(node.textContent||''));return}
     [...node.attributes].forEach(attribute=>{
       const name=attribute.name.toLowerCase();
-      const value=attribute.value.trim().toLowerCase();
+      // Strip C0 controls, space, and DEL before the scheme check: browsers
+      // remove tab/newline characters from URLs, so a naive startsWith check
+      // can be bypassed with values like "java\tscript:".
+      const value=attribute.value.replace(/[\u0000-\u0020\u007f]/g,'').toLowerCase();
       const allowed_attribute=name==='alt'||name==='class'||name==='height'||name==='href'||name==='rel'||name==='target'||name==='title'||name==='width'||name==='src';
       const compact=value.replace(/\s+/g,'');
       if(!allowed_attribute||name.startsWith('on')||name==='style'||((name==='href'||name==='src')&&!is_safe_url(compact)))node.removeAttribute(attribute.name);

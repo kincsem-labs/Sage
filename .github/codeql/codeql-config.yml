@@ -1,0 +1,18 @@
+# CodeQL configuration for Sage (kincsem-labs/Sage).
+#
+# docs-site/quartz is vendored third-party code: a customized fork of
+# jackyzha0/quartz (MIT, https://github.com/jackyzha0/quartz) that powers the
+# docs build. It only runs on the build machine / CI during `quartz build`;
+# none of it ships to learners. The CodeQL findings there (dev-server
+# request handling, plugin-install codegen, shell-outs driven by the
+# operator's own quartz.config.yaml, and a sha256 cache-bust hash misread as
+# a "password hash") are properties of the vendored tool, not of Sage —
+# tracked and dismissed as vendored false positives (see PR "CodeQL triage").
+#
+# NOTE: code scanning DEFAULT setup only reads this file once the repository
+# property `github-codeql-config-file` is set to ./.github/codeql/codeql-config.yml
+# (repo settings — operator action). Until then it is documentation + a
+# ready-to-activate exclusion. Excluding a path does NOT retro-dismiss its
+# existing alerts; those need a dismissal in the UI (or security_events:write).
+paths-ignore:
+  - docs-site/quartz
