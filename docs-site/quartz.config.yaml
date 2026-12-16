@@ -9,7 +9,7 @@ configuration:
   analytics:
     provider: plausible
   locale: en-US
-  baseUrl: totallynotbrent.github.io/Sage
+  baseUrl: kincsem-labs.github.io/Sage
   ignorePatterns:
     - private
     - templates
@@ -224,7 +224,7 @@ plugins:
     enabled: true
     options:
       links:
-        GitHub: https://github.com/totallynotbrent/Sage
+        GitHub: https://github.com/kincsem-labs/Sage
     layout:
       position: footer
       priority: 50

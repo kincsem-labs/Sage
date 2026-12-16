@@ -31,7 +31,7 @@ services:
           # Clone into /tmp first, then cp -rn into /app so this works even when
           # /app is an existing (non-empty) bind mount, a direct `git clone /app`
           # would fail on an existing dir, leaving the app missing at first boot.
-          [ -d /app/.git ] || (rm -rf /tmp/sage && git clone https://github.com/totallynotbrent/sage.git /tmp/sage && cp -rn /tmp/sage/. /app/ && rm -rf /tmp/sage)
+          [ -d /app/.git ] || (rm -rf /tmp/sage && git clone https://github.com/kincsem-labs/Sage.git /tmp/sage && cp -rn /tmp/sage/. /app/ && rm -rf /tmp/sage)
         fi
         cd /app
         # Pull latest code on every (re)start so a simple `docker restart sage`

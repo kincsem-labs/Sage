@@ -20,7 +20,7 @@ Teaching runs node by node off the plan rail, with rendered math, inline citatio
 
 ![A teaching turn on torque and precession, with formulas and citation chips](media/teach.gif)
 
-The API surface, configuration options, and deployment walkthroughs live in the [documentation](https://totallynotbrent.github.io/Sage/).
+The API surface, configuration options, and deployment walkthroughs live in the [documentation](https://kincsem-labs.github.io/Sage/).
 
 ## Architecture
 
