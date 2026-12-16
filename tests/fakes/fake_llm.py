@@ -108,6 +108,20 @@ class FakeLLM:
             return (self.complete_json_responses.pop(0), None)
         return (self._match(messages), None)
 
+    async def complete_text(
+        self,
+        messages: list[dict],
+        *,
+        max_tokens: int = 1200,
+        temperature: float = 0.1,
+    ) -> tuple[str | None, str | None]:
+        # Same scripted queue as complete_json (prose callers and JSON
+        # callers share fixtures); recorded under its own kind.
+        self.calls.append({"kind": "complete_text", "messages": list(messages)})
+        if self.complete_json_responses:
+            return (self.complete_json_responses.pop(0), None)
+        return (self._match(messages), None)
+
     async def quick_probe(self) -> tuple[bool, str]:
         self.calls.append({"kind": "probe"})
         return self.probe_result
