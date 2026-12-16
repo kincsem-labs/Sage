@@ -158,8 +158,14 @@ def validate_questions(raw: Any) -> list[QuizQuestionInput] | None:
         raw = raw.get("questions")
     if not isinstance(raw, list) or not raw:
         return None
-    result = [_valid_question(item) for item in raw]
-    if any(q is None for q in result):
+    # per-item validation (F10): one malformed item must not sink a batch
+    # whose other items are fully usable. Callers express a floor of
+    # "at least one question" (learning.py probe/check/final-quiz all raise
+    # ModelOutputError only on an empty list), so we keep the valid subset
+    # whenever anything survives; None (-> empty batch -> retryable
+    # ModelOutputError at the caller) stays reserved for truly-zero results.
+    result = [q for q in (_valid_question(item) for item in raw) if q is not None]
+    if not result:
         return None
     return result  # type: ignore[return-value]
 
@@ -344,6 +350,7 @@ async def request_questions(
 
     raw = _try_parse(full_text)
     questions = validate_questions(raw)
+    retry_raw: Any = None
     if questions is None:
         messages.extend(
             [
@@ -355,9 +362,15 @@ async def request_questions(
         if retry_text is None:
             raise provider_error_from_text(retry_error)
         if retry_text:
-            questions = validate_questions(_try_parse(retry_text))
+            retry_raw = _try_parse(retry_text)
+            questions = validate_questions(retry_raw)
     if questions is None:
-        questions = _questions_from_fragments(raw)
+        # last-resort repair (F10): salvage from whichever response actually
+        # parsed, preferring the retry -- the corrective note produced it and
+        # the old stale-first salvage threw its usable items away
+        questions = _questions_from_fragments(
+            retry_raw if retry_raw is not None else raw
+        )
     return questions
 
 

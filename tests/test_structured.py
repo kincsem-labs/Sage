@@ -237,3 +237,82 @@ def test_request_questions_nothing_returns_empty():
         )
     )
     assert questions == []
+
+
+# --- F10 regressions: per-item validation + salvage from the parsed retry ---
+
+
+def test_validate_questions_keeps_valid_subset_per_item():
+    # one malformed item must not sink the whole batch
+    mixed = [_good_questions()[0], {"question": "broken"}]
+    result = validate_questions(mixed)
+    assert result is not None
+    assert [q.question for q in result] == ["What is 2+2?"]
+
+
+def test_validate_questions_all_invalid_is_none():
+    # nothing usable survived -> None, so callers keep the empty-batch contract
+    assert validate_questions([{"question": "broken"}, 42]) is None
+
+
+def test_request_questions_partial_batch_keeps_valid_subset_without_retry():
+    # a batch with one bad item is accepted as-is; callers only require >= 1
+    # question, so no corrective retry round-trip is burned
+    llm = FakeLLM()
+    mixed = [_good_questions()[0], {"question": "broken", "options": ["x"]}]
+    llm.complete_json_responses = [json.dumps(mixed)]
+    questions = asyncio.run(
+        request_questions(
+            llm, session=_session(), chunks=[], mastery_summary="", mode="grounded"
+        )
+    )
+    assert [q.question for q in questions] == ["What is 2+2?"]
+    assert len(llm.calls) == 1
+
+
+def test_request_questions_salvages_parsed_retry_not_stale_first():
+    # when the first response is unusable and the retry parses to a
+    # partly-valid batch, the salvage must come from the retry payload;
+    # the distinctive stem proves the source (the first response cannot
+    # produce it, and the old stale-first salvage yielded nothing here)
+    llm = FakeLLM()
+    retry_batch = [
+        {
+            "question": "Retry stem?",
+            "options": ["a", "b"],
+            "correct_index": 0,
+            "explanation": "e",
+            "topic": "t",
+            "difficulty": 1,
+        },
+        {"question": "broken"},
+    ]
+    llm.complete_json_responses = [
+        "I cannot comply with that request.",
+        json.dumps(retry_batch),
+    ]
+    questions = asyncio.run(
+        request_questions(
+            llm, session=_session(), chunks=[], mastery_summary="", mode="grounded"
+        )
+    )
+    assert [q.question for q in questions] == ["Retry stem?"]
+
+
+def test_request_questions_fully_invalid_returns_empty_contract():
+    # truly-empty case: parses as JSON but zero valid items in BOTH
+    # responses -> empty list; learning.py callers turn this into the
+    # retryable ModelOutputError (pinned at the API layer by
+    # test_probe_empty_model_output_422) -- unchanged by the salvage fix
+    llm = FakeLLM()
+    llm.complete_json_responses = [
+        json.dumps([{"question": "broken"}, {"options": ["only-one"]}]),
+        json.dumps([42, "nope"]),
+    ]
+    questions = asyncio.run(
+        request_questions(
+            llm, session=_session(), chunks=[], mastery_summary="", mode="grounded"
+        )
+    )
+    assert questions == []
+    assert len(llm.calls) == 2
