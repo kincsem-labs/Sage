@@ -52,6 +52,14 @@ def _resolve_question_id(ctx, raw_id: str) -> str:
     if row is not None:
         return raw_id
     if raw_id.isdigit():
+        if len(raw_id) >= 3:
+            rows = ctx.conn.execute(
+                "SELECT id FROM quiz_questions WHERE session_id = ? "
+                "AND status != 'skipped' AND id LIKE ?",
+                (ctx.session_id, f"{raw_id}%"),
+            ).fetchall()
+            if len(rows) == 1:
+                return rows[0]["id"]
         rows = ctx.conn.execute(
             "SELECT id FROM quiz_questions WHERE session_id = ? "
             "AND status != 'skipped' ORDER BY created_at, rowid",
