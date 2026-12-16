@@ -188,6 +188,37 @@ def test_health_reports_ok_with_fake(app, client, override_llm):
     assert report["dependency_errors"] == []
 
 
+def _tiny_upload_client(settings):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    limited = settings.model_copy(update={"max_upload_mb": 1, "max_total_mb": 500})
+    return TestClient(create_app(limited))
+
+
+def test_upload_per_file_cap_rejects_oversized(client, settings):
+    with _tiny_upload_client(settings) as c:
+        r = c.post(
+            "/api/files",
+            files={"files": ("big.txt", b"x" * (1024 * 1024 + 1), "text/plain")},
+        )
+        assert r.status_code == 413, r.text
+
+
+def test_upload_multi_file_under_per_file_cap_is_not_rejected(client, settings):
+    with _tiny_upload_client(settings) as c:
+        r = c.post(
+            "/api/files",
+            files=[
+                ("files", ("a.txt", b"a" * (600 * 1024), "text/plain")),
+                ("files", ("b.txt", b"b" * (600 * 1024), "text/plain")),
+            ],
+        )
+        assert r.status_code == 200, r.text
+        assert len(r.json()) == 2
+
+
 def test_pdf_download_returns_original_bytes(client):
     pymupdf = pytest.importorskip("pymupdf")
     doc = pymupdf.open()

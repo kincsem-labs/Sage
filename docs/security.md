@@ -25,7 +25,10 @@ flowchart LR
 - SearXNG, when configured, is queried server-side only.
 - The watch API reads only folders inside the configured `SAGE_WATCH_DIRS` bases.
 - Study files are untrusted data passed to the model inside `[DOC]` blocks; treated as data, not instructions.
-- Model-generated teaching figures are fragments from our own prompt pipeline, still sanitized before render: an SVG/HTML tag allowlist strips scripts, event handlers, and external references; fixed pixel sizing is neutralized so the figure scales to the chat column.
+- Model-generated teaching figures are fragments from our own prompt pipeline, still sanitized before render: an SVG/HTML tag allowlist strips scripts, event handlers, and external references; CSS `@import` and network `url(...)` beacons are stripped server-side and again in the browser (internal `url(#id)` SVG references are kept); fixed pixel sizing is neutralized so the figure scales to the chat column.
+- Login attempts are throttled per client (5 failures in 60 seconds → HTTP 429); a successful login clears the counter. The auth cookie is compared in constant time, and duplicate `Cookie` request headers are all evaluated, not just the last.
+- Uploads are streamed with a per-file cap: the declared part size is rejected up front and the stream read is capped incrementally, so an oversized upload can never be fully buffered in memory before the 413 fires.
+- Sanitized HTML runs its `javascript:`/`data:` scheme check on the URL with all whitespace removed (browsers strip tabs/newlines when resolving URLs), and `target="_blank"` links always get `rel="noopener noreferrer"`.
 
 ## See also
 - [[index|Sage]]

@@ -360,8 +360,10 @@ function sanitize_html(html){
       const name=attribute.name.toLowerCase();
       const value=attribute.value.trim().toLowerCase();
       const allowed_attribute=name==='alt'||name==='class'||name==='height'||name==='href'||name==='rel'||name==='target'||name==='title'||name==='width'||name==='src';
-      if(!allowed_attribute||name.startsWith('on')||name==='style'||((name==='href'||name==='src')&&(value.startsWith('javascript:')||value.startsWith('data:'))))node.removeAttribute(attribute.name);
+      const compact=value.replace(/\s+/g,'');
+      if(!allowed_attribute||name.startsWith('on')||name==='style'||((name==='href'||name==='src')&&(compact.startsWith('javascript:')||compact.startsWith('data:'))))node.removeAttribute(attribute.name);
     });
+    if(node.tagName==='A'&&(node.getAttribute('target')||'').toLowerCase()==='_blank'){node.setAttribute('rel','noopener noreferrer');}
   });
   return template.innerHTML;
 }

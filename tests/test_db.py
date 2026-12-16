@@ -47,6 +47,25 @@ def test_init_is_idempotent(settings):
         conn.close()
 
 
+def test_hot_path_indexes_exist(settings):
+    init_db(settings.db_path)
+    conn = sqlite3.connect(str(settings.db_path))
+    try:
+        names = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            )
+        }
+    finally:
+        conn.close()
+    assert {
+        "idx_messages_client_msg",
+        "idx_quiz_session_status",
+        "idx_files_status",
+    } <= names
+
+
 def test_wal_journal_mode(settings):
     init_db(settings.db_path)
     conn = sqlite3.connect(str(settings.db_path))

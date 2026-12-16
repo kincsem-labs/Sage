@@ -571,9 +571,13 @@ function sanitize_html(html) {
     [...node.attributes].forEach(attribute => {
       const name = attribute.name.toLowerCase();
       const value = attribute.value.trim().toLowerCase();
+      const compact = value.replace(/\s+/g, '');
       const allowed_attribute = name === 'alt' || name === 'class' || name === 'height' || name === 'href' || name === 'rel' || name === 'target' || name === 'title' || name === 'width' || name === 'src';
-      if (!allowed_attribute || name.startsWith('on') || name === 'style' || ((name === 'href' || name === 'src') && (value.startsWith('javascript:') || value.startsWith('data:')))) node.removeAttribute(attribute.name);
+      if (!allowed_attribute || name.startsWith('on') || name === 'style' || ((name === 'href' || name === 'src') && (compact.startsWith('javascript:') || compact.startsWith('data:')))) node.removeAttribute(attribute.name);
     });
+    if (node.tagName === 'A' && (node.getAttribute('target') || '').toLowerCase() === '_blank') {
+      node.setAttribute('rel', 'noopener noreferrer');
+    }
   });
   return template.innerHTML;
 }
@@ -934,6 +938,13 @@ function sanitizeFigureHtml(html) {
     node = walker.nextNode();
   }
   drop.forEach((el) => el.remove());
+  const stripCssUrls = (css) => css
+    .replace(/@import[^;]*;?/gi, '')
+    .replace(/url\(\s*['"]?([^'")]*)['"]?\s*\)/gi, (m, target) =>
+      String(target).trim().startsWith('#') ? m : '');
+  doc.querySelectorAll('style').forEach((el) => {
+    el.textContent = stripCssUrls(el.textContent || '');
+  });
   const all = doc.body.querySelectorAll('*');
   all.forEach((el) => {
     [...el.attributes].forEach((attr) => {
@@ -941,8 +952,13 @@ function sanitizeFigureHtml(html) {
       const value = (attr.value || '').trim().toLowerCase();
       if (name.startsWith('on') || name === 'href' || name === 'xlink:href' || name === 'src' || name === 'srcset') {
         el.removeAttribute(attr.name);
-      } else if (name === 'style' && /position\s*:\s*fixed/i.test(value)) {
-        el.removeAttribute(attr.name);
+      } else if (name === 'style') {
+        if (/position\s*:\s*fixed/i.test(value) || /@import/i.test(value)) {
+          el.removeAttribute(attr.name);
+        } else {
+          const cleaned = stripCssUrls(attr.value || '');
+          if (cleaned !== attr.value) el.setAttribute(attr.name, cleaned);
+        }
       } else if (value.includes('javascript:') || value.includes('data:text/html')) {
         el.removeAttribute(attr.name);
   }
@@ -2474,7 +2490,7 @@ async function loadSessionsList() {
     const SIDEBAR_CAP = 10;
     const shown = sessions.slice(0, SIDEBAR_CAP);
     const overflow = sessions.length - shown.length;
-    document.getElementById('sessions-list').innerHTML = shown.map(s => `<div class="sidebar__item${s.id === sessionId ? ' active' : ''}" onclick="window.location.href='?session=${encodeURIComponent(s.id)}'" role="link" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href='?session=${encodeURIComponent(s.id)}'}"><span class="sidebar__item-badge" data-phase="${esc(s.phase)}">${esc(s.phase)}</span><span class="sidebar__item-text">${esc(s.title || s.goal || 'Untitled')}</span></div>`).join('')
+    document.getElementById('sessions-list').innerHTML = shown.map(s => `<div class="sidebar__item${s.id === sessionId ? ' active' : ''}" onclick="window.location.href='?session=${encodeURIComponent(s.id)}'" role="link" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.location.href='?session=${encodeURIComponent(s.id)}'}"><span class="sidebar__item-badge" data-phase="${esc(s.phase)}">${esc(phaseLabel(s.phase))}</span><span class="sidebar__item-text">${esc(s.title || s.goal || 'Untitled')}</span></div>`).join('')
       + (overflow > 0 ? `<a href="sage-sessions.html" class="sidebar__item" style="color:var(--meta);font-style:italic">+${overflow} more. view all</a>` : '');
   } catch (e) {}
 }
