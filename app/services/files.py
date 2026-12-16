@@ -403,6 +403,7 @@ class FileService:
         rows = self.conn.execute(
             f"""
             SELECT c.*, f.display_name AS file_name, f.subject AS subject,
+                   f.updated_at AS file_updated_at,
                    fp.display_name AS pair_display_name
             FROM chunks c
             JOIN files f ON f.id = c.file_id
@@ -412,7 +413,39 @@ class FileService:
             """,
             file_ids,
         ).fetchall()
+        # ``file_updated_at`` rides along so the retrieval token cache can key
+        # by (chunk.id, file.updated_at): a re-ingest bumps it and silently
+        # retires the old entry instead of serving stale tokens.
         return [dict(r) for r in rows]
+
+    def get_many(self, file_ids):
+        """Batched ``get`` — one IN(...) query instead of one query per id.
+
+        Returns ``FileRecord | None`` positionally aligned with ``file_ids``;
+        ids that no longer resolve come back as ``None`` so callers can render
+        their own placeholder (load_full shows "(deleted)" for those). SQLite
+        caps bound parameters at 999 by default, so large batches are chunked.
+        """
+        out = [None] * len(file_ids)
+        if not file_ids:
+            return out
+        chunk_size = 900
+        for start in range(0, len(file_ids), chunk_size):
+            batch = file_ids[start : start + chunk_size]
+            placeholders = ",".join("?" * len(batch))
+            rows = self.conn.execute(
+                f"SELECT * FROM files WHERE id IN ({placeholders})", batch
+            ).fetchall()
+            found: dict = {}
+            for row in rows:
+                record = row_to_dict(row)
+                if record is not None:
+                    found[record["id"]] = self._to_record(record)
+            for offset, file_id in enumerate(batch):
+                record = found.get(file_id)
+                if record is not None:
+                    out[start + offset] = record
+        return out
 
     def expand_pairings(self, file_ids: list[str]) -> list[str]:
         if not file_ids:

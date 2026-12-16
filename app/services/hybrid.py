@@ -20,7 +20,7 @@ from typing import Any
 
 from app.config import Settings
 from app.services.embed_retrieval import get_embed_fallback
-from app.services.retrieval import Retriever
+from app.services.retrieval import Retriever, bound_retrieval_candidates
 
 # Standard RRF constant (position-0 dominance tames ties). Matches common usage.
 RRF_K = 60
@@ -96,6 +96,14 @@ def select_hybrid(
     """
     if budget <= 0 or not chunks:
         return []
+    # PERF-01: bound the candidate set BEFORE ranking. Corpora at or below
+    # RETRIEVAL_MAX_CANDIDATES pass through untouched (identical behaviour);
+    # pathological libraries are thinned deterministically so one huge upload
+    # cannot make every turn rank tens of thousands of chunks. Within the
+    # bound each retriever still ranks the full candidate set (no early cap)
+    # so RRF positions reflect true ordering; the final budget/per-file caps
+    # are applied after fusion, as before.
+    chunks = bound_retrieval_candidates(chunks)
     # Let each retriever rank the full corpus (no early cap) so RRF positions
     # reflect true ordering; the cap is applied after fusion.
     big = len(chunks)
@@ -137,6 +145,10 @@ async def async_select_hybrid(
     """
     if budget <= 0 or not chunks:
         return []
+    # PERF-01: bound candidates before ranking (see select_hybrid). Idempotent
+    # for corpora within the bound, so it is safe even when the caller already
+    # capped upstream.
+    chunks = bound_retrieval_candidates(chunks)
     big = len(chunks)
 
     lexical = Retriever().select(chunks, query, budget=big, per_file_cap=big)
