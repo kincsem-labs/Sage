@@ -12,15 +12,20 @@ from app.llm.notes import request_notes_questions
 from app.llm.structured import request_learner_review, request_questions
 from app.models import QuizQuestionInput, Session
 from app.services import mastery
+from app.services.domain import (  # R-01 single-sourcing; also serves as re-export surface
+    FINAL_QUIZ_PASS_FRACTION,
+    IDK_OPTION,
+    Outcome,
+    Phase,
+    QuestionKind,
+)
 from app.services.sessions import SessionService, question_dict
 from app.services.teach import TeachService
 from app.util import new_id, utc_now
 
-# hard pass bar for the closing quiz: below it the session drops to remediate
-# instead of being declared a success (2/7 is not mastery)
-FINAL_QUIZ_PASS_FRACTION = 0.7
-
-IDK_OPTION = "I don't know"
+# R-01 single-sourcing: FINAL_QUIZ_PASS_FRACTION / IDK_OPTION are imported from
+# app/services/domain.py above (historical wire values unchanged). The old local
+# definitions lived here; the duplicated copies elsewhere now share this object.
 
 
 def _timestamp_gap_ms(created_at: str | None, answered_at: str | None) -> int | None:
@@ -69,7 +74,7 @@ class LearningService:
         ).fetchall()
         outcomes = [r["outcome"] for r in recent]
         confidence = mastery.topic_confidence(self.conn, session_id, topic)
-        miss = any(o in ("incorrect", "idk") for o in outcomes)
+        miss = any(o in (Outcome.INCORRECT, Outcome.IDK) for o in outcomes)
         acing = (
             len(outcomes) == 2
             and not miss
@@ -88,10 +93,10 @@ class LearningService:
 
     async def generate_probe(self, session_id: str, llm) -> dict:
         session = self.sessions.get(session_id)
-        existing = self._pending_questions(session_id, "probe")
+        existing = self._pending_questions(session_id, QuestionKind.PROBE)
         if existing:
             return {"session": session.model_dump(), "questions": existing}
-        self._delete_pending_questions(session_id, "probe")
+        self._delete_pending_questions(session_id, QuestionKind.PROBE)
         chunks = self.sessions._select_chunks(session, "adaptive probe questions")
         count = self._adaptive_question_count(session_id, session.goal, probe=True)
         questions = await request_questions(
@@ -110,11 +115,11 @@ class LearningService:
             error.retryable = True
             raise error
         for question in questions:
-            self._insert_question(session_id, "probe", question)
-        self.sessions.set_phase(session_id, "probe")
+            self._insert_question(session_id, QuestionKind.PROBE, question)
+        self.sessions.set_phase(session_id, Phase.PROBE)
         return {
             "session": self.sessions.get(session_id).model_dump(),
-            "questions": self._pending_questions(session_id, "probe"),
+            "questions": self._pending_questions(session_id, QuestionKind.PROBE),
         }
 
     async def generate_final_quiz(self, session_id: str, llm) -> dict:
@@ -125,10 +130,10 @@ class LearningService:
         answers and decides whether the learner genuinely learned.
         """
         session = self.sessions.get(session_id)
-        existing = self._pending_questions(session_id, "final")
+        existing = self._pending_questions(session_id, QuestionKind.FINAL)
         if existing:
             return {"session": session.model_dump(), "questions": existing}
-        self._delete_pending_questions(session_id, "final")
+        self._delete_pending_questions(session_id, QuestionKind.FINAL)
         nodes = self.conn.execute(
             "SELECT title FROM plan_nodes WHERE session_id = ? "
             "AND title IS NOT NULL ORDER BY position, rowid",
@@ -173,7 +178,7 @@ class LearningService:
             used.add(_norm_stem(src["question"]))
             self._insert_question(
                 session_id,
-                "final",
+                QuestionKind.FINAL,
                 QuizQuestionInput(
                     question=src["question"],
                     options=options,
@@ -188,8 +193,8 @@ class LearningService:
             if stem in used:
                 continue
             used.add(stem)
-            self._insert_question(session_id, "final", question)
-        self.sessions.set_phase(session_id, "final_quiz")
+            self._insert_question(session_id, QuestionKind.FINAL, question)
+        self.sessions.set_phase(session_id, Phase.FINAL_QUIZ)
         return {
             "session": self.sessions.get(session_id).model_dump(),
             "questions": self._pending_questions(session_id, "final"),
@@ -223,11 +228,11 @@ class LearningService:
             raise error
         for question in questions:
             question.topic = topic
-            self._insert_question(session_id, "check", question)
-        self.sessions.set_phase(session_id, "check")
+            self._insert_question(session_id, QuestionKind.CHECK, question)
+        self.sessions.set_phase(session_id, Phase.CHECK)
         return {
             "session": self.sessions.get(session_id).model_dump(),
-            "questions": self._pending_questions(session_id, "check"),
+            "questions": self._pending_questions(session_id, QuestionKind.CHECK),
         }
 
     async def review_learner_questions(
@@ -354,10 +359,10 @@ class LearningService:
             outcome = "idk"
         else:
             choice = choice_index
-            outcome = "correct" if choice == question["correct_index"] else "incorrect"
+            outcome = Outcome.CORRECT if choice == question["correct_index"] else Outcome.INCORRECT
 
         if question["status"] == "answered":
-            if question["outcome"] == "correct":
+            if question["outcome"] == Outcome.CORRECT:
                 if question["user_choice"] == choice:
                     return self._answer_response(session_id, question, outcome)
                 raise ValueError("question already answered correctly")
@@ -439,21 +444,21 @@ class LearningService:
             self.conn.rollback()
         if question["kind"] == "check":
             phase = self.sessions.get(session_id).phase
-            if outcome in ("incorrect", "idk"):
+            if outcome in (Outcome.INCORRECT, Outcome.IDK):
                 # a wrong answer to a pending check always drops the session
                 # to remediate, even if the phase already rolled back to
                 # teach: the card is the lesson's own progress gate
                 if phase != "remediate":
-                    self.sessions.set_phase(session_id, "remediate")
+                    self.sessions.set_phase(session_id, Phase.REMEDIATE)
                 return self._answer_response(session_id, question, outcome)
-            if phase not in ("check", "remediate"):
+            if phase not in (Phase.CHECK, Phase.REMEDIATE):
                 return self._answer_response(session_id, question, outcome)
-            self.sessions.set_phase(session_id, "teach")
+            self.sessions.set_phase(session_id, Phase.TEACH)
             advanced = self.teach.advance(session_id, reset_check=True)
             if advanced["node"] is None:
                 # last node done: the closing quiz fires next instead of a
                 # bare complete, so the lesson always gets its summative check
-                self.sessions.set_phase(session_id, "final_quiz")
+                self.sessions.set_phase(session_id, Phase.FINAL_QUIZ)
                 advanced["session"] = self.sessions.get(session_id).model_dump()
             return self._answer_response(
                 session_id,
@@ -486,7 +491,7 @@ class LearningService:
             "correct_index": question["correct_index"],
             "explanation": question["explanation"],
             "probe_complete": pending == 0,
-            "retry_allowed": outcome in ("incorrect", "idk"),
+            "retry_allowed": outcome in (Outcome.INCORRECT, Outcome.IDK),
             "next_node": next_node,
             "check_due": check_due,
         }
@@ -494,7 +499,7 @@ class LearningService:
         # lands, so the model can't call a failed quiz a success (2/7 is not
         # mastery). pass bar is a hard fraction, weak topics are the failed
         # stems; a fail drops the session into remediate.
-        if question["kind"] == "final":
+        if question["kind"] == QuestionKind.FINAL:
             finals = [
                 dict(r)
                 for r in self.conn.execute(
@@ -509,7 +514,7 @@ class LearningService:
                 (session_id,),
             ).fetchone()["n"]
             if finals and pending_finals == 0:
-                correct = sum(1 for r in finals if r["outcome"] == "correct")
+                correct = sum(1 for r in finals if r["outcome"] == Outcome.CORRECT)
                 fraction = correct / len(finals)
                 passed = fraction >= FINAL_QUIZ_PASS_FRACTION
                 # Filter non-str topics BEFORE sorting: a NULL/mixed topic set
@@ -521,7 +526,7 @@ class LearningService:
                     {
                         r["topic"]
                         for r in finals
-                        if r["outcome"] in ("incorrect", "idk")
+                        if r["outcome"] in (Outcome.INCORRECT, Outcome.IDK)
                         and isinstance(r["topic"], str)
                     }
                 )
