@@ -197,6 +197,10 @@ _MIGRATED_COLUMNS = (
     ("files", "subject", "subject TEXT"),
     ("files", "source_path", "source_path TEXT"),
     ("files", "outline", "outline TEXT"),
+    # PERF-04: stat baseline for watch scans. The watcher skips read+hash when
+    # both halves match; NULL (pre-migration rows) falls back to a full hash.
+    ("files", "watch_mtime_ns", "watch_mtime_ns INTEGER"),
+    ("files", "watch_size_bytes", "watch_size_bytes INTEGER"),
     ("chunks", "unicode_text", "unicode_text TEXT"),
     ("chunks", "environment", "environment TEXT"),
     ("chunks", "label", "label TEXT"),
@@ -216,6 +220,26 @@ def _ensure_column(conn: sqlite3.Connection, table: str, name: str, ddl: str) ->
     cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
     if name not in cols:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+
+
+def _ensure_index(
+    conn: sqlite3.Connection, name: str, table: str, cols_expr: str
+) -> None:
+    # Idempotent CREATE INDEX that degrades gracefully on ancient hand-built
+    # databases carrying subset schemas: if any referenced column is absent we
+    # skip the index rather than raising, so boot never regresses. Each term may
+    # carry an optional ASC/DESC modifier; the base identifier is what we probe.
+    present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+    terms = [t.strip() for t in cols_expr.split(",") if t.strip()]
+    resolved: list[str] = []
+    for term in terms:
+        base = term.split()[0].strip()
+        if base not in present:
+            return
+        resolved.append(term)
+    conn.execute(
+        f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({', '.join(resolved)})"
+    )
 
 
 def init_db(db_path: Path, settings: Settings | None = None) -> None:
@@ -302,6 +326,29 @@ def _create_and_migrate(db_path: Path) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_files_subject ON files (subject)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_files_source_path ON files (source_path)"
+        )
+        # PERF-06: kill the remaining TEMP B-TREE plans measured by EXPLAIN
+        # QUERY PLAN on a prod-schema-scale DB (each verified before/after):
+        #   sessions ORDER BY updated_at      -> SCAN + TEMP B-TREE removed
+        #   pending quiz ORDER BY created_at  -> TEMP B-TREE removed
+        #   due cards ORDER BY due, reps      -> TEMP B-TREE removed
+        #   review GROUP BY topic             -> TEMP B-TREE removed
+        # Guarded like _ensure_column: ancient hand-built databases may carry
+        # subset schemas without these columns, and boot must never regress.
+        _ensure_index(
+            conn, "idx_sessions_updated", "sessions", "updated_at DESC"
+        )
+        _ensure_index(
+            conn,
+            "idx_quiz_session_status_created",
+            "quiz_questions",
+            "session_id, status, created_at",
+        )
+        _ensure_index(
+            conn, "idx_review_session_due_reps", "review_cards", "session_id, due, reps"
+        )
+        _ensure_index(
+            conn, "idx_review_session_topic", "review_cards", "session_id, topic"
         )
         conn.execute("DELETE FROM schema_version")
         conn.execute(

@@ -66,6 +66,66 @@ def test_hot_path_indexes_exist(settings):
     } <= names
 
 
+PERF_06_INDEXES = {
+    "idx_sessions_updated",
+    "idx_quiz_session_status_created",
+    "idx_review_session_due_reps",
+    "idx_review_session_topic",
+}
+
+
+def _index_names(conn: sqlite3.Connection) -> set[str]:
+    return {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index'"
+        )
+    }
+
+
+def test_perf_06_indexes_exist_post_migration(settings):
+    init_db(settings.db_path)
+    conn = sqlite3.connect(str(settings.db_path))
+    try:
+        assert PERF_06_INDEXES <= _index_names(conn)
+    finally:
+        conn.close()
+
+
+def test_perf_06_reboot_is_idempotent(settings):
+    # Booting twice on the same DB must not error (CREATE INDEX IF NOT
+    # EXISTS / guarded _ensure_index), and the indexes must survive.
+    init_db(settings.db_path)
+    init_db(settings.db_path)
+    conn = sqlite3.connect(str(settings.db_path))
+    try:
+        assert PERF_06_INDEXES <= _index_names(conn)
+    finally:
+        conn.close()
+
+
+def test_legacy_boot_without_indexed_columns_does_not_error(tmp_path):
+    # Regression guard: pre-existing subset schemas (hand-built ancient DBs)
+    # may lack the indexed columns; boot must degrade gracefully, exactly like
+    # the nodes_since_check migration test above relies on.
+    settings_dir = tmp_path / "data"
+    settings_dir.mkdir(parents=True, exist_ok=True)
+    db_path = settings_dir / "sage.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, goal TEXT NOT NULL)")
+    conn.commit()
+    conn.close()
+    init_db(db_path)  # must not raise
+    init_db(db_path)
+    conn = sqlite3.connect(str(db_path))
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+    assert "nodes_since_check" in cols
+    names = _index_names(conn)
+    # skipped (no updated_at column), so absent by design - and no exception.
+    assert "idx_sessions_updated" not in names
+    conn.close()
+
+
 def test_wal_journal_mode(settings):
     init_db(settings.db_path)
     conn = sqlite3.connect(str(settings.db_path))
