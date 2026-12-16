@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import shutil
 import sqlite3
 import time
+from pathlib import Path
 
 import pytest
 
@@ -389,6 +391,123 @@ def test_watch_api_aliased_paths_collapse(tmp_path):
         listing = client.get("/api/watch").json()
         matching = [s for s in listing if s["id"] == first_id]
         assert len(matching) == 1
+
+
+def test_second_scan_with_unchanged_files_never_reads_bytes(conn, settings, tmp_path, monkeypatch):
+    # PERF-04: once a file's (mtime_ns, size) matches the stored values, the
+    # scan must skip it from stat alone - zero read_bytes, zero hashing per cycle.
+    pytest.importorskip("pylatexenc")
+    root = tmp_path / "notes"
+    subject_dir = root / "calculus"
+    subject_dir.mkdir(parents=True)
+    (subject_dir / "calc.tex").write_text(_TEX_SOURCE, encoding="utf-8")
+
+    watch_settings = _watcher_settings(settings, root)
+    source = _single_source(conn, watch_settings)
+    assert scan_once(conn, watch_settings, source["id"])["added"] == 1
+
+    real_read_bytes = Path.read_bytes
+    read_calls: list[str] = []
+
+    def counting_read(self):
+        read_calls.append(str(self))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counting_read)
+    summary = scan_once(conn, watch_settings, source["id"])
+    assert summary == {
+        "added": 0,
+        "updated": 0,
+        "skipped": 1,
+        "errors": 0,
+        "warnings": [],
+    }
+    assert read_calls == []
+
+
+def test_mtime_only_tamper_still_detected_by_hash(conn, settings, tmp_path, monkeypatch):
+    # PERF-04: mtime changed but size identical is suspicious -> the scan must
+    # re-hash. sha256 stays authoritative: unchanged content is still skipped,
+    # a real same-size content change is still detected as an update.
+    pytest.importorskip("pylatexenc")
+    root = tmp_path / "notes"
+    (root / "algebra").mkdir(parents=True)
+    tex_path = root / "algebra" / "calc.tex"
+    tex_path.write_text(_TEX_SOURCE, encoding="utf-8")
+
+    watch_settings = _watcher_settings(settings, root)
+    source = _single_source(conn, watch_settings)
+    assert scan_once(conn, watch_settings, source["id"])["added"] == 1
+
+    hashes: list[str] = []
+    real_sha256 = hashlib.sha256
+
+    def counting_sha256(data=b""):
+        result = real_sha256(data)
+        hashes.append(result.hexdigest())
+        return result
+
+    monkeypatch.setattr(hashlib, "sha256", counting_sha256)
+
+    # Mtime-only tamper (+5 s, identical content/size): re-hash must happen,
+    # the digest still matches, so nothing is re-ingested.
+    st = tex_path.stat()
+    tampered_ns = st.st_mtime_ns + 5_000_000_000
+    os.utime(tex_path, ns=(tampered_ns, tampered_ns))
+    summary = scan_once(conn, watch_settings, source["id"])
+    assert len(hashes) == 1
+    assert summary["skipped"] == 1
+    assert summary["updated"] == 0 and summary["added"] == 0
+
+    # The baseline was refreshed to the tampered mtime, so the next unchanged
+    # cycle goes back to zero reads.
+    hashes.clear()
+    summary = scan_once(conn, watch_settings, source["id"])
+    assert hashes == []
+    assert summary["skipped"] == 1
+
+    # A genuine same-size content change must still be detected via re-hash.
+    same_size = _TEX_SOURCE.replace("First", "Firsx")
+    assert len(same_size.encode("utf-8")) == len(_TEX_SOURCE.encode("utf-8"))
+    tex_path.write_text(same_size, encoding="utf-8")
+    st_after = tex_path.stat()
+    assert st_after.st_size == st.st_size
+    os.utime(tex_path, ns=(tampered_ns + 10_000_000_000,) * 2)
+
+    hashes.clear()
+    summary = scan_once(conn, watch_settings, source["id"])
+    assert summary["updated"] == 1
+    assert len(hashes) >= 1
+    row = conn.execute("SELECT sha256, watch_mtime_ns FROM files").fetchone()
+    assert row["sha256"] == hashlib.sha256(same_size.encode("utf-8")).hexdigest()
+
+
+def test_missing_stat_baseline_falls_back_to_full_hash(conn, settings, tmp_path):
+    # PERF-04 migration path: rows ingested before the stat-baseline columns
+    # existed have no recorded mtime/size, so the next scan must re-hash them
+    # once (correct detection) and backfill the baseline for later cycles.
+    pytest.importorskip("pylatexenc")
+    root = tmp_path / "notes"
+    (root / "algebra").mkdir(parents=True)
+    (root / "algebra" / "calc.tex").write_text(_TEX_SOURCE, encoding="utf-8")
+
+    watch_settings = _watcher_settings(settings, root)
+    source = _single_source(conn, watch_settings)
+    assert scan_once(conn, watch_settings, source["id"])["added"] == 1
+
+    conn.execute("UPDATE files SET watch_mtime_ns = NULL, watch_size_bytes = NULL")
+    conn.commit()
+    summary = scan_once(conn, watch_settings, source["id"])
+    assert summary["skipped"] == 1 and summary["errors"] == 0
+
+    row = conn.execute(
+        "SELECT sha256, watch_mtime_ns, watch_size_bytes FROM files"
+    ).fetchone()
+    assert row["sha256"] == hashlib.sha256(
+        _TEX_SOURCE.encode("utf-8")
+    ).hexdigest()
+    assert row["watch_mtime_ns"] is not None
+    assert row["watch_size_bytes"] == len(_TEX_SOURCE.encode("utf-8"))
 
 
 def test_watch_api_readd_same_path_is_rate_limited(tmp_path):

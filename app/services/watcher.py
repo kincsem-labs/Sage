@@ -82,6 +82,27 @@ def claim_scan(conn: sqlite3.Connection, watch_id: str) -> bool:
     return cursor.rowcount == 1
 
 
+def _stat_matches_baseline(existing: dict, st: os.stat_result) -> bool:
+    # Fast-path identity check: both halves of the stored stat pair must be
+    # present and equal to the live stat. Anything else (including NULLs from
+    # rows created before the baseline columns existed) falls through to the
+    # authoritative re-hash.
+    return (
+        existing.get("watch_mtime_ns") == st.st_mtime_ns
+        and existing.get("watch_size_bytes") == st.st_size
+    )
+
+
+def _record_stat_baseline(
+    conn: sqlite3.Connection, file_id: str, st: os.stat_result
+) -> None:
+    conn.execute(
+        "UPDATE files SET watch_mtime_ns = ?, watch_size_bytes = ? WHERE id = ?",
+        (st.st_mtime_ns, st.st_size, file_id),
+    )
+    conn.commit()
+
+
 def rate_limited_summary() -> dict:
     return {
         "added": 0,
@@ -150,7 +171,8 @@ def scan_once(conn: sqlite3.Connection, settings: Settings, watch_id: str) -> di
     known = {
         item["source_path"]: dict(item)
         for item in conn.execute(
-            "SELECT id, source_path, sha256 FROM files "
+            "SELECT id, source_path, sha256, watch_mtime_ns, watch_size_bytes "
+            "FROM files "
             "WHERE source_path IS NOT NULL AND source_path LIKE ? ESCAPE '\\'",
             (escaped + "%",),
         ).fetchall()
@@ -169,11 +191,18 @@ def scan_once(conn: sqlite3.Connection, settings: Settings, watch_id: str) -> di
                 continue
             abs_path = str(path)
             try:
-                if path.stat().st_size > limit_bytes:
+                st = path.stat()
+                if st.st_size > limit_bytes:
                     warnings.append(
                         f"skipping oversized file (>{settings.max_upload_mb} MB): "
                         f"{abs_path}"
                     )
+                    continue
+                existing = known.pop(abs_path, None)
+                if existing is not None and _stat_matches_baseline(existing, st):
+                    # stat identity is sufficient proof of no change: skip the
+                    # read+hash entirely instead of re-hashing every cycle.
+                    summary["skipped"] += 1
                     continue
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
             except OSError as exc:
@@ -182,17 +211,25 @@ def scan_once(conn: sqlite3.Connection, settings: Settings, watch_id: str) -> di
                 continue
             relative = path.relative_to(resolved_root)
             subject = relative.parts[0] if len(relative.parts) > 1 else None
-            existing = known.pop(abs_path, None)
             try:
                 if existing is None:
-                    service.ingest_from_disk(abs_path, subject, root=str(resolved_root))
+                    record = service.ingest_from_disk(
+                        abs_path, subject, root=str(resolved_root)
+                    )
+                    _record_stat_baseline(conn, record.id, st)
                     summary["added"] += 1
-                elif existing["sha256"] != digest:
-                    service.replace_from_disk(
+                elif digest != existing["sha256"]:
+                    record = service.replace_from_disk(
                         abs_path, existing["id"], subject, root=str(resolved_root)
                     )
+                    _record_stat_baseline(conn, record.id, st)
                     summary["updated"] += 1
                 else:
+                    # stat moved (or no baseline recorded yet) but the re-hash
+                    # proves the content is unchanged; refresh the baseline so
+                    # the next cycle can skip from stat alone. sha256 stays
+                    # authoritative whenever stat is ambiguous.
+                    _record_stat_baseline(conn, existing["id"], st)
                     summary["skipped"] += 1
             except Exception as exc:  # noqa: BLE001 - keep scanning on one bad file
                 summary["errors"] += 1
