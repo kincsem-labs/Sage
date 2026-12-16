@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.config import Settings
-from app.services.embed_retrieval import EmbedFallback
+from app.services.embed_retrieval import get_embed_fallback
 from app.services.retrieval import Retriever
 
 # Standard RRF constant (position-0 dominance tames ties). Matches common usage.
@@ -105,7 +105,46 @@ def select_hybrid(
     semantic: list[dict[str, Any]] = []
     if settings is not None:
         try:
-            semantic = EmbedFallback(settings).sync_select(
+            # Shared singleton: the availability breaker must survive across
+            # turns. A fresh EmbedFallback per call reset it every time, so a
+            # dead endpoint was re-probed (and timed out) on every stream.
+            semantic = get_embed_fallback(settings).sync_select(
+                chunks, query, budget=big, per_file_cap=big
+            )
+        except Exception:
+            semantic = []
+
+    ranked = [lst for lst in (lexical, semantic) if lst]
+    if not ranked:
+        return []
+    return fuse_ranked(ranked, budget, per_file_cap)
+
+
+async def async_select_hybrid(
+    chunks: list[dict[str, Any]],
+    query: str,
+    *,
+    budget: int,
+    per_file_cap: int = 3,
+    settings: Settings | None = None,
+) -> list[dict[str, Any]]:
+    """Async twin of ``select_hybrid`` with identical results and semantics.
+
+    The embedding HTTP round-trip — the only slow step — runs on a worker
+    thread via ``asyncio.to_thread``, so the event loop keeps serving every
+    other stream while a slow or hung endpoint pends. On a single-uvicorn-worker
+    box the sync form let one hung Ollama stall ALL sessions until timeout.
+    """
+    if budget <= 0 or not chunks:
+        return []
+    big = len(chunks)
+
+    lexical = Retriever().select(chunks, query, budget=big, per_file_cap=big)
+
+    semantic: list[dict[str, Any]] = []
+    if settings is not None:
+        try:
+            semantic = await get_embed_fallback(settings).async_select(
                 chunks, query, budget=big, per_file_cap=big
             )
         except Exception:
