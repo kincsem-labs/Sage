@@ -414,7 +414,7 @@
 const API = '/api';
 const ARTIFACT_KIND = { DIAGRAM: 'mermaid', QUIZ: 'quiz', TODO: 'todo', FIGURE: 'figure' };
 const ARTIFACT_LOCAL_PREFIX = 'sage_artifact_';
-const TOOL_STATUS = { web_search: 'searching the web…', generate_mermaid: 'generating mermaid…', generate_quiz: 'generating quiz…', generate_todo: 'generating todo list…', generate_study_plan: 'generating study plan…', generate_figure: 'drawing figure…', record_step_actions: 'recording next steps…' };
+const TOOL_STATUS = { web_search: 'searching the web…', generate_mermaid: 'generating mermaid…', generate_study_plan: 'generating study plan…', generate_figure: 'drawing figure…', record_step_actions: 'recording next steps…' };
 let sessionId = new URLSearchParams(window.location.search).get('session');
 let sessionGoal = '';
 let currentSessionFiles = [];
@@ -1253,35 +1253,6 @@ function appendErrorArtifact(kind, title, message) {
   show_card(element);
   updateArtifactsCount();
   openArtifactsRail();
-}
-
-function appendPlanDiagramCard(plan_diagram) {
-  const source = plan_diagram && plan_diagram.source;
-  if (!source) return;
-  const number = ++artifactCounter;
-  const envelope = {
-    kind: ARTIFACT_KIND.DIAGRAM,
-    output_id: `plan-diagram-${number}`,
-    content: {
-      title: sessionGoal || 'Lesson plan',
-      source,
-      diagram_type: plan_diagram.diagram_type || 'flowchart'
-    },
-    validation: { status: 'validated' }
-  };
-  const artifact = { id: envelope.output_id, kind: envelope.kind, number, element: null };
-  const element = buildDiagramCard(envelope, artifact);
-  const marker = element.querySelector('.artifact-card__marker');
-  if (marker) marker.textContent = 'PLAN \u00b7 GRAPH';
-  artifact.element = element;
-  artifacts.push(artifact);
-  if (diagramBody.querySelector('.diagram-panel__empty')) diagramBody.innerHTML = '';
-  diagramBody.appendChild(element);
-  show_card(element);
-  updateArtifactsCount();
-  openArtifactsRail();
-  // Button-first: also pop open the sidebar plan section so the node list is visible
-  try { openPlanSection(); if (mobile_query.matches && sidebar.classList.contains('collapsed')) toggleSidebar(); } catch (_) {}
 }
 
 function appendIllustratedCard(envelope, parentMessage) {

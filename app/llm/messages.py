@@ -12,8 +12,7 @@ DOC_GUARD = (
 )
 
 TUTOR_TOOL_GUIDANCE = (
-    "Call generate_quiz or generate_todo only when the learner asks for that "
-    "kind of artifact or it clearly helps the current step; call generate_figure "
+    "Call generate_figure "
     "when a visual (vector diagram, labeled sketch, comparison panels, graph, "
     "or process flow) would explain the current concept better than prose - "
     "geometry, directions, spatial structure, or contrast between cases - at "
@@ -98,8 +97,7 @@ PHASE_PLAYBOOK = (
     "angle, then end the turn with the Continue button; never leave the "
     "learner stuck. "
     "- complete: celebrate briefly, offer follow-up topics. "
-    "Call generate_quiz/generate_todo only when the learner explicitly asks for "
-    "that kind of artifact. Do NOT generate diagrams/mermaid. A generate_figure "
+    "Do NOT generate diagrams/mermaid. A generate_figure "
     "call is fine when a visual genuinely helps the current topic."
 )
 
@@ -158,8 +156,7 @@ SLIM_PHASE_PLAYBOOK = (
     "remediate: re-explain the SAME topic more simply from a different "
     "angle, then let the learner continue. "
     "complete: celebrate briefly, offer follow-up topics. "
-    "Call generate_quiz/generate_todo only when the learner explicitly asks for "
-    "that kind of artifact. Never generate diagrams or mermaid; a generate_figure "
+    "Never generate diagrams or mermaid; a generate_figure "
     "call is fine when a visual genuinely helps the current topic."
 )
 
