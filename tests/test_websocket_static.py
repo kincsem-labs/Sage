@@ -61,7 +61,12 @@ def test_http_to_static_still_serves(tmp_path):
         send_messages = []
 
         async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
+            # a real ASGI server suspends here until the client disconnects or
+            # sends more body. returning instantly busy-loops starlette's
+            # listen_for_disconnect task (spec_version < 2.4) and starves the
+            # sibling stream_response task, hanging the test on starlette >= 1.8.
+            await asyncio.sleep(3600)
+            return {"type": "http.disconnect"}
 
         async def send(message):
             send_messages.append(message)
