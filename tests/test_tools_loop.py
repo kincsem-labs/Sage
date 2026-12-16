@@ -621,6 +621,58 @@ def test_execute_tool_grade_answer_resolves_ordinal_and_prefix(conn, settings):
     assert idk_result["question_id"] == idk_id
 
 
+def test_execute_tool_grade_answer_all_digit_prefix_beats_ordinal(conn, settings):
+    from app.util import utc_now
+
+    fake_llm = FakeLLM()
+    fake_llm.complete_json_responses.append(_PROBE_JSON)
+    session, ctx = _learning_ctx(conn, settings, fake_llm)
+    probe = asyncio.run(execute_tool("run_probe", {}, ctx))
+    first_id = probe["questions"][0]["id"]
+    third_id = probe["questions"][2]["id"]
+
+    digits_id = "48291756abcdef0123456789abcdef01"
+    letters_id = "a1b2c3d49876543210fedcba98765432"
+    options_json = json.dumps(["alpha", "beta", "I don't know"])
+    now = utc_now()
+    for qid in (digits_id, letters_id):
+        conn.execute(
+            "INSERT INTO quiz_questions (id, session_id, kind, topic, difficulty, "
+            "question, options_json, correct_index, explanation, status, created_at) "
+            "VALUES (?, ?, 'probe', 'recursion', 2, 'crafted?', ?, 0, 'crafted', 'pending', ?)",
+            (qid, session.id, options_json, now),
+        )
+    conn.commit()
+
+    digits = asyncio.run(
+        execute_tool(
+            "grade_answer", {"question_id": "48291756", "choice_index": 0}, ctx
+        )
+    )
+    assert digits["outcome"] == "correct"
+    assert digits["question_id"] == digits_id
+
+    ordinal = asyncio.run(
+        execute_tool("grade_answer", {"question_id": "1", "choice_index": 0}, ctx)
+    )
+    assert ordinal["outcome"] == "correct"
+    assert ordinal["question_id"] == first_id
+
+    prefixed = asyncio.run(
+        execute_tool(
+            "grade_answer", {"question_id": "a1b2c3d4", "choice_index": 0}, ctx
+        )
+    )
+    assert prefixed["outcome"] == "correct"
+    assert prefixed["question_id"] == letters_id
+
+    exact = asyncio.run(
+        execute_tool("grade_answer", {"question_id": third_id, "choice_index": 0}, ctx)
+    )
+    assert exact["outcome"] == "correct"
+    assert exact["question_id"] == third_id
+
+
 def test_slim_tool_schemas_are_valid(settings):
     tools = available_tools(settings, lightweight=True)
     assert tools
