@@ -11,10 +11,12 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+import httpx
 from ollama import AsyncClient, ResponseError
 
 from app.config import Settings
-from app.errors import GenerationCancelled, ProviderError
+from app.errors import PROVIDER_STATUS, GenerationCancelled, ProviderError
+from app.logging_setup import mask_secret
 from app.llm.base import (
     FinishReason,
     LLMClient,
@@ -42,6 +44,63 @@ from app.llm.client.utils import (
 )
 
 logger = logging.getLogger("app")
+
+# Stable, learner-facing messages for known upstream conditions. Raw
+# upstream error text (internal hosts, model names, status internals,
+# echoed credentials) must never reach the browser: turn.py ships
+# ProviderError.message unsanitized into SSE. Full detail belongs in the
+# server log only.
+_STABLE_TIMEOUT_MESSAGE = "The model took too long to respond. Please try again."
+_STABLE_CONNECTION_MESSAGE = (
+    "The model service is unreachable. Please try again later."
+)
+_STABLE_BUSY_MESSAGE = "The model is busy right now. Please try again shortly."
+_STABLE_GENERIC_MESSAGE = (
+    "The model service did not return a usable response. Please try again."
+)
+
+
+def _classify_provider_failure(exc: BaseException) -> tuple[str, str]:
+    """Map an upstream failure to ``(code, learner-safe message)``.
+
+    Raw exception text can carry internal hosts, model names, status
+    internals, or echoed credentials, and turn.py ships ProviderError
+    messages straight into SSE. Only the fixed messages below may reach
+    the browser; the full detail is logged server-side by the caller.
+    """
+    if isinstance(exc, ProviderError):
+        # constructed in-process with stable wording; keep its classification
+        return exc.code, exc.message
+    name = type(exc).__name__.lower()
+    text = str(exc).lower()
+    if isinstance(exc, ResponseError):
+        status = getattr(exc, "status_code", None)
+        if (
+            status in (429, 503)
+            or "rate limit" in text
+            or "overload" in text
+            or "busy" in text
+        ):
+            return "rate_limit", _STABLE_BUSY_MESSAGE
+        if status == 504 or "timed out" in text or "timeout" in text:
+            return "timeout", _STABLE_TIMEOUT_MESSAGE
+        if status == 502 or "bad gateway" in text:
+            return "connection", _STABLE_CONNECTION_MESSAGE
+        return "upstream", _STABLE_GENERIC_MESSAGE
+    if (
+        isinstance(exc, asyncio.TimeoutError)
+        or isinstance(exc, httpx.TimeoutException)
+        or "timeout" in name
+    ):
+        return "timeout", _STABLE_TIMEOUT_MESSAGE
+    if (
+        isinstance(exc, (OSError, ConnectionError))
+        or isinstance(exc, httpx.TransportError)
+        or "connect" in name
+        or "network" in name
+    ):
+        return "connection", _STABLE_CONNECTION_MESSAGE
+    return "upstream", _STABLE_GENERIC_MESSAGE
 
 
 class SageOllamaClient(LLMClient):
@@ -367,6 +426,13 @@ class SageOllamaClient(LLMClient):
                 last_error = exc
                 continue
             except ResponseError as exc:
+                self._log_upstream_failure(
+                    target_model,
+                    exc,
+                    images=images,
+                    tools=tools,
+                    think=attempt.use_think,
+                )
                 feature = _detect_unsupported_feature(str(exc))
                 if feature is not None and feature not in attempt.disabled_features():
                     attempt = attempt.without(feature)
@@ -375,21 +441,35 @@ class SageOllamaClient(LLMClient):
                 if exc.status_code in RETRYABLE_STATUS_CODES:
                     last_error = exc
                     continue
-                self._record_error_event(
+                last_error = exc
+                break
+            except (OSError, httpx.HTTPError, asyncio.TimeoutError) as exc:
+                # transport-level failure (refused, DNS, TLS, socket timeout,
+                # broken pipe): classify for the user surface, keep full
+                # detail in the server log, and retry while attempts remain.
+                self._log_upstream_failure(
                     target_model,
                     exc,
                     images=images,
                     tools=tools,
                     think=attempt.use_think,
                 )
-                last_error = exc
-                break
+                code, message = _classify_provider_failure(exc)
+                last_error = ProviderError(code, message)
+                continue
         if last_error is not None:
+            # terminal chunk is the user-facing boundary: only classified,
+            # stable messages travel onward (stream_chat -> turn.py -> SSE).
+            # Raw upstream text never leaves the server from this point.
+            if isinstance(last_error, ProviderError):
+                err_code, err_message = last_error.code, last_error.message
+            else:
+                err_code, err_message = _classify_provider_failure(last_error)
             yield StreamChunk(
                 content="",
                 done=True,
                 finish_reason="error",
-                raw={"error": str(last_error)},
+                raw={"error": err_message, "code": err_code},
             )
 
     async def _run_attempt(
@@ -427,6 +507,11 @@ class SageOllamaClient(LLMClient):
         stream_response = extra_kwargs.pop("stream", self.config.streaming)
         if temperature is not None:
             request_kwargs["options"]["temperature"] = float(temperature)
+        max_tokens = extra_kwargs.pop("max_tokens", None)
+        if max_tokens is not None:
+            # complete_json/complete_text used to accept max_tokens and drop
+            # it on the floor; it belongs in options.num_predict on the wire.
+            request_kwargs["options"]["num_predict"] = int(max_tokens)
         if attempt.use_tools and tool_dicts:
             request_kwargs["tools"] = tool_dicts
         if attempt.use_think:
@@ -482,35 +567,54 @@ class SageOllamaClient(LLMClient):
         tool_calls: list[ToolCall] = []
         last_done = False
         usage_chunk = None
-        # stall watchdog: the buffered stream can hang mid-generation
+        # Stall watchdog: the buffered stream can hang mid-generation. Mirror
+        # _stream_chat's shield/cancel/finally discipline: on timeout cancel
+        # the pending read explicitly (wait_for only cancels the shield), and
+        # close the underlying stream on EVERY exit path -- timeout, error,
+        # or consumer disconnect -- so no orphan task survives and no HTTP
+        # stream is left open behind the buffer.
         stall_seconds = getattr(self.config, "request_timeout", 120.0)
-        aiter = stream.__aiter__()
-        while True:
-            try:
-                response = await asyncio.wait_for(asyncio.ensure_future(aiter.__anext__()),
-                                                   timeout=stall_seconds)
-            except StopAsyncIteration:
-                break
-            except asyncio.TimeoutError:
-                raise ProviderError(
-                    "timeout",
-                    "The model stream stalled mid-buffer. Retrying may help.",
-                )
-            message = _get(response, "message")
-            think_delta = _get(message, "thinking", "") or ""
-            if think_delta:
-                # Buffer reasoning, no live thinking chunks. The UI gets exactly
-                # one stream animation (the final answer's fake typing).
-                thinking_parts.append(think_delta)
-            content_delta = _get(message, "content", "") or ""
-            if content_delta:
-                content_parts.append(content_delta)
-            for tc in self._extract_tool_calls(message):
-                tool_calls.append(tc)
-            if bool(_get(response, "done", False)):
-                last_done = True
-                usage_chunk = response
-                break
+        pending: asyncio.Task | None = None
+        try:
+            aiter = stream.__aiter__()
+            while True:
+                pending = asyncio.ensure_future(aiter.__anext__())
+                try:
+                    response = await asyncio.wait_for(
+                        asyncio.shield(pending), timeout=stall_seconds
+                    )
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    pending.cancel()
+                    raise ProviderError(
+                        "timeout",
+                        "The model stream stalled mid-buffer. Retrying may help.",
+                    )
+                message = _get(response, "message")
+                think_delta = _get(message, "thinking", "") or ""
+                if think_delta:
+                    # Buffer reasoning, no live thinking chunks. The UI gets exactly
+                    # one stream animation (the final answer's fake typing).
+                    thinking_parts.append(think_delta)
+                content_delta = _get(message, "content", "") or ""
+                if content_delta:
+                    content_parts.append(content_delta)
+                for tc in self._extract_tool_calls(message):
+                    tool_calls.append(tc)
+                if bool(_get(response, "done", False)):
+                    last_done = True
+                    usage_chunk = response
+                    break
+        finally:
+            if pending is not None and not pending.done():
+                pending.cancel()
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                try:
+                    await aclose()
+                except Exception:
+                    pass
         final_content = "".join(content_parts)
         # Leak guard on buffered text when tools present
         if tool_calls and final_content:
@@ -719,10 +823,67 @@ class SageOllamaClient(LLMClient):
             return "length"
         return "stop"
 
+    def _log_upstream_failure(
+        self,
+        model: str,
+        exc: BaseException,
+        images: list[str] | None = None,
+        tools: list[ToolSchema] | None = None,
+        think: bool = False,
+    ) -> None:
+        """Full upstream failure detail goes to the SERVER LOG only.
+
+        The terminal StreamChunk / ProviderError built from this failure
+        carries just the classified stable message; the raw exception text
+        (internal hosts, model names, echoed credentials) is recorded here
+        so operators keep something actionable without leaking upstream.
+        """
+        try:
+            logger.error(
+                "LLM upstream failure: model=%s type=%s error=%r",
+                model,
+                type(exc).__name__,
+                exc,
+            )
+        except Exception:
+            pass
+        self._record_error_event(model, exc, images=images, tools=tools, think=think)
+
+    def _configured_secrets(self) -> list[str]:
+        """Every credential this client may send upstream (for masking)."""
+        secrets: list[str] = []
+        config = getattr(self, "config", None)
+        candidates: list[Any] = []
+        if config is not None:
+            candidates.append(getattr(config, "api_key", ""))
+            candidates.extend(getattr(config, "api_keys", None) or [])
+            for entry in getattr(config, "backends", None) or []:
+                try:
+                    candidates.append(entry[1])
+                except Exception:
+                    pass
+        for entry in getattr(self, "_backends", None) or []:
+            try:
+                candidates.append(entry[1])
+            except Exception:
+                pass
+        for value in candidates:
+            if value and value not in secrets:
+                secrets.append(value)
+        return secrets
+
+    def _mask_upstream_detail(self, text: str) -> str:
+        """Scrub any configured credential echoed in upstream error text."""
+        for secret in self._configured_secrets():
+            masked = mask_secret(text, secret)
+            if masked is not None:
+                text = masked
+        return text
+
     def _record_error_event(
         self,
         model: str,
-        exc: Exception,
+        exc: BaseException,
         images: list[str] | None = None,
         tools: list[ToolSchema] | None = None,
         think: bool = False,
@@ -842,7 +1003,17 @@ class SageOllamaClient(LLMClient):
                 else:
                     yield cleaned
             if chunk.done and chunk.finish_reason == "error":
-                raise ProviderError("upstream", str((chunk.raw or {}).get("error") or "upstream error"))
+                # User-facing boundary: scrub any configured credential the
+                # upstream may have echoed back in its error text before the
+                # message rides turn.py's SSE into the browser. Full detail
+                # was already recorded server-side in _log_upstream_failure.
+                raw = chunk.raw if isinstance(chunk.raw, dict) else {}
+                err_text = self._mask_upstream_detail(
+                    str(raw.get("error") or "upstream error")
+                )
+                raw_code = raw.get("code")
+                provider_code = raw_code if raw_code in PROVIDER_STATUS else "upstream"
+                raise ProviderError(provider_code, err_text)
 
     async def complete_json(
         self,
@@ -854,12 +1025,35 @@ class SageOllamaClient(LLMClient):
         llm_messages = self._dict_to_llm_messages(messages)
         # Use single (non-stream) path with format=json, like bread's generate helpers.
         collected = ""
-        async for chunk in self.chat_stream(llm_messages, None, temperature=temperature, format="json", stream=False):  # type: ignore
+        async for chunk in self.chat_stream(llm_messages, None, max_tokens=max_tokens, temperature=temperature, format="json", stream=False):  # type: ignore
             collected += chunk.content or ""
             if chunk.done:
                 break
         text = collected.strip() if collected else None
         # Strip leaked markup even from JSON path (shouldn't happen, but cheap)
+        if text:
+            text = _strip_leaked_calls(text)
+        return (text, None) if text else (None, "empty_response")
+
+    async def complete_text(
+        self,
+        messages: list[dict],
+        *,
+        max_tokens: int = 1200,
+        temperature: float = 0.1,
+    ) -> tuple[str | None, str | None]:
+        """Prose completions: same contract as complete_json but WITHOUT
+        forced JSON mode, and max_tokens reaches the wire as
+        options.num_predict (complete_json silently dropped it). Genuine
+        JSON callers keep complete_json; free-text callers (titles, hint
+        ladders, fallback prose) belong here."""
+        llm_messages = self._dict_to_llm_messages(messages)
+        collected = ""
+        async for chunk in self.chat_stream(llm_messages, None, max_tokens=max_tokens, temperature=temperature, stream=False):  # type: ignore
+            collected += chunk.content or ""
+            if chunk.done:
+                break
+        text = collected.strip() if collected else None
         if text:
             text = _strip_leaked_calls(text)
         return (text, None) if text else (None, "empty_response")

@@ -160,7 +160,10 @@ async def generate_session_title(
         },
         {"role": "user", "content": user_content},
     ]
-    generated, _ = await llm.complete_json(prompt, max_tokens=32, temperature=0.2)
+    # a title is prose, and the 32-token cap only means anything once
+    # max_tokens reaches the wire (options.num_predict) -- complete_text
+    # forwards it; complete_json used to drop it AND force format=json.
+    generated, _ = await llm.complete_text(prompt, max_tokens=32, temperature=0.2)
     title = generated or session.goal
     title = re.sub(
         r"(?i)(?:api[_ -]?key|secret|token|password|authorization)\s*[:=]\s*\S+",

@@ -662,7 +662,8 @@ class TurnMixin:
                 "what just happened (the tool steps ran) in 1-3 plain sentences. "
                 "Do not call any tools."
             )
-            text, error_text = await llm.complete_json([*messages, {"role": "user", "content": prompt}])
+            # closing reply is prose: complete_text (no forced JSON mode)
+            text, error_text = await llm.complete_text([*messages, {"role": "user", "content": prompt}])
             if isinstance(text, str) and text.strip():
                 return text.strip()
         except Exception:
