@@ -41,7 +41,15 @@ services:
         python -m venv /app/.venv
         /app/.venv/bin/pip install -q -r /app/requirements.txt
         /app/.venv/bin/python -m pip install -q uvicorn
-        if [ ! -d /app/node_modules ]; then npm ci --silent --ignore-scripts --no-audit --no-fund; fi
+        # refresh deps when the lockfile changes: the git reset --hard above
+        # can pull a new package-lock.json while the old node_modules survives
+        # on the container layer, leaving stale deps across restarts.
+        deps_hash=$(sha256sum /app/package-lock.json | cut -d" " -f1)
+        deps_stamp=$(cat /app/.node_modules_lock.hash 2>/dev/null || true)
+        if [ ! -d /app/node_modules ] || [ "$deps_hash" != "$deps_stamp" ]; then
+          npm ci --silent --ignore-scripts --no-audit --no-fund
+          echo "$deps_hash" > /app/.node_modules_lock.hash
+        fi
         exec env PYTHONPATH=/app /app/.venv/bin/uvicorn app.main:app --app-dir /app --host 0.0.0.0 --port 8000
     networks:
       - ollama-nvidia_default
