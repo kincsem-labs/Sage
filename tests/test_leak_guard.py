@@ -9,6 +9,8 @@ name without a signature shape passes through unchanged.
 """
 from __future__ import annotations
 
+import json
+
 from app.llm.client.leak_guard import _strip_leaked_calls
 
 
@@ -146,3 +148,74 @@ def test_marker_at_line_start_after_newline_is_stripped():
 
 def test_marker_at_string_start_is_stripped():
     assert _strip_leaked_calls("call:run_probe/ done") == " done"
+
+
+# --- F11 regressions: valid JSON payloads are never stripped ---
+#
+# A payload that json.loads parses cleanly cannot carry a prose-style leak:
+# per the grammar argument in the audit, call-shaped text inside a valid JSON
+# document can only sit in string VALUES, where it is genuine data (e.g. a
+# lesson explanation quoting run_probe({...}) prose). Stripping there only
+# destroys content, so clean-JSON input returns unchanged. Non-JSON input keeps
+# the byte-identical historical strip behavior pinned above and below.
+
+
+def test_json_payload_with_call_signature_in_string_unchanged():
+    payload = {
+        "explanation": "You could try run_probe({'topic': 'algebra'}) next time.",
+        "note": "then call:grade_answer/ when you are done",
+        "items": ["<call:web_search>", "record_step_actions: {actions: []}"],
+    }
+    text = json.dumps(payload)
+    parsed = json.loads(text)  # sanity: the fixture really is valid JSON
+    assert isinstance(parsed, dict)
+    assert _strip_leaked_calls(text) == text
+
+
+def test_json_array_payload_with_leak_shapes_in_strings_unchanged():
+    text = json.dumps(
+        [{"q": "what does call:run_probe/ do?"}, {"a": "generate_quiz:{}"}]
+    )
+    assert _strip_leaked_calls(text) == text
+
+
+def test_json_object_wrapped_questions_with_signature_prose_unchanged():
+    # the structured.py shape: question objects whose prose legitimately
+    # mentions a tool signature must survive intact end to end
+    text = json.dumps(
+        [
+            {
+                "question": "When would you use run_probe(mode='quick')?",
+                "options": ["always", "never"],
+                "correct_index": 0,
+            }
+        ]
+    )
+    assert _strip_leaked_calls(text) == text
+
+
+def test_non_json_text_with_real_leak_still_strips_exactly_as_before():
+    # characterization: the early exit fires ONLY on clean json.loads success;
+    # everything else hits the historical regex path unchanged
+    assert _strip_leaked_calls("Please pick one and call:run_probe/") == (
+        "Please pick one and "
+    )
+    assert _strip_leaked_calls("First run_probe(topic='algebra') then done") == (
+        "First  then done"
+    )
+    assert _strip_leaked_calls('build_plan(steps=[1]) status="ok"') == ""
+
+
+def test_broken_json_lookalike_still_goes_through_strip_path():
+    # a truncated/malformed brace payload is NOT clean JSON: it takes the
+    # prose-stripping path exactly as before the guard existed
+    text = '{"note": "call:run_probe/"'
+    cleaned = _strip_leaked_calls(text)
+    assert cleaned != text  # strip path ran...
+    assert "run_probe" not in cleaned  # ...and did its historical job
+
+
+def test_json_scalar_and_whitespace_forms_take_early_exit():
+    # bare scalars and whitespace-padded JSON also parse cleanly -> unchanged
+    for text in ("42", '"plain string"', " true ", '{ "a": 1 }\n'):
+        assert _strip_leaked_calls(text) == text
