@@ -234,9 +234,6 @@ class SageOllamaClient(LLMClient):
     def model(self) -> str:
         return self.config.model
 
-    def attach_bot(self, bot: Any) -> None:
-        self.bot = bot
-
     def _build_client(self, host: str, api_key: str) -> AsyncClient:
         kwargs: dict[str, Any] = {"host": host, "timeout": self.config.request_timeout}
         if api_key:
@@ -262,60 +259,6 @@ class SageOllamaClient(LLMClient):
             except Exception:
                 pass
             return False
-
-    async def status_snapshot(self) -> dict[str, Any]:
-        now = time.monotonic()
-        if (
-            self._status_cache is not None
-            and now - self._status_cache_at < self.config.status_cache_seconds
-        ):
-            return self._status_cache
-        async with self._status_lock:
-            now = time.monotonic()
-            if (
-                self._status_cache is not None
-                and now - self._status_cache_at < self.config.status_cache_seconds
-            ):
-                return self._status_cache
-            results: list[dict[str, Any]] = []
-            for index, client in enumerate(self._clients):
-                label = self._client_labels[index]
-                result: dict[str, Any] = {"backend": label, "available": False}
-                version_method = getattr(client, "version", None)
-                if callable(version_method):
-                    try:
-                        version = await version_method()
-                        result["version"] = _dump_sdk_value(version)
-                        result["available"] = True
-                    except Exception as exc:
-                        result["version_error"] = f"{type(exc).__name__}: {exc}"
-                for method_name, result_key in (("list", "models"), ("ps", "running")):
-                    try:
-                        response = await getattr(client, method_name)()
-                        result[result_key] = _dump_sdk_value(response)
-                        result["available"] = True
-                    except Exception as exc:
-                        result[result_key] = []
-                        result[f"{result_key}_error"] = f"{type(exc).__name__}: {exc}"
-                if self.config.model:
-                    try:
-                        details = await client.show(self.config.model)
-                        result["configured_model_details"] = _compact_model_details(details)
-                    except Exception as exc:
-                        result["configured_model_details_error"] = f"{type(exc).__name__}: {exc}"
-                results.append(result)
-            self._status_cache = {
-                "configured_model": self.config.model,
-                "backends": results,
-                "thinking": self.config.thinking,
-                "thinking_level": self.config.thinking_level,
-                "streaming": self.config.streaming,
-                "logprobs": self.config.logprobs,
-                "top_logprobs": self.config.top_logprobs,
-                "status_cache_seconds": self.config.status_cache_seconds,
-            }
-            self._status_cache_at = time.monotonic()
-            return self._status_cache
 
     async def close(self) -> None:
         for client in self._clients:

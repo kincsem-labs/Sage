@@ -23,12 +23,12 @@ class PlansService:
         existing = self._nodes(session_id)
         if existing:
             return {"session": session.model_dump(), "plan": existing}
-        chunks = self.sessions._select_chunks(session, "learning plan")
+        chunks = self.sessions.select_chunks_for(session, "learning plan")
         plan = await request_plan(
             llm,
             session=session.model_dump(),
             chunks=chunks,
-            mastery_summary=self.sessions._mastery_summary(session_id),
+            mastery_summary=self.sessions.mastery_summary(session_id),
             mode=session.grounding_mode,
             focus=session.goal,
             outline=self._session_outline(session) if session.grounding_mode == "strict" else None,
@@ -126,13 +126,13 @@ class PlansService:
         if row is None:
             raise NotFoundError("plan node", node_key)
         parent = dict(row)
-        chunks = self.sessions._select_chunks(session, "learning plan expansion")
+        chunks = self.sessions.select_chunks_for(session, "learning plan expansion")
         focus = f"{parent['title']}: {detail}" if detail else parent["title"]
         plan = await request_plan(
             llm,
             session=session.model_dump(),
             chunks=chunks,
-            mastery_summary=self.sessions._mastery_summary(session_id),
+            mastery_summary=self.sessions.mastery_summary(session_id),
             mode=session.grounding_mode,
             focus=focus,
             outline=self._session_outline(session) if session.grounding_mode == "strict" else None,

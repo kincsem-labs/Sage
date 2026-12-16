@@ -136,17 +136,17 @@ def test_selection_memo_hit_skips_ranking(settings, conn, monkeypatch):
 
     monkeypatch.setattr(SessionService, "_rank_chunks_sync", spy_rank)
 
-    first = sessions._select_chunks(session, "explain the content blocks")
+    first = sessions.select_chunks_for(session, "explain the content blocks")
     assert rank_calls == [1]
     memo_size_after_first = len(get_selection_memo())
 
-    second = sessions._select_chunks(session, "explain the content blocks")
+    second = sessions.select_chunks_for(session, "explain the content blocks")
     assert rank_calls == [1], "identical (corpus fingerprint, query) must memo-hit"
     assert first == second
     assert len(get_selection_memo()) > memo_size_after_first - 1
 
     # corpus mutation invalidates: new query text -> fingerprint miss
-    third = sessions._select_chunks(session, "a different question entirely")
+    third = sessions.select_chunks_for(session, "a different question entirely")
     assert len(rank_calls) == 2, "different query must re-rank"
 
 
@@ -154,8 +154,8 @@ def test_async_and_sync_selection_agree(settings, conn):
     service_, ids, chunks = _corpus(settings, conn, n_files=2)
     sessions = SessionService(conn, settings)
     session = sessions.create("learn biology", ids)
-    sync_out = sessions._select_chunks(session, "explain the content blocks")
-    async_out = asyncio.run(sessions._select_chunks_async(session, "explain the content blocks"))
+    sync_out = sessions.select_chunks_for(session, "explain the content blocks")
+    async_out = asyncio.run(sessions.select_chunks_for_async(session, "explain the content blocks"))
     assert sync_out == async_out, "async path (embed leg off-loop) must match sync"
 
 

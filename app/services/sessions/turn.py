@@ -175,7 +175,7 @@ class TurnMixin:
                     self.persist_user_message(session_id, user_text)
                 self.save_partial_marker(session_id, client_msg_id)
 
-                chunks = await self._select_chunks_async(session, user_text)
+                chunks = await self.select_chunks_for_async(session, user_text)
                 mode = session.grounding_mode
                 strict_mode = mode == "strict" and not chunks
 
@@ -346,7 +346,7 @@ class TurnMixin:
                     session_dict,
                     user_text,
                     chunks,
-                    self._mastery_summary(session_id),
+                    self.mastery_summary(session_id),
                     mode,
                     lesson_state=lesson_state,
                     lightweight=self.settings.lightweight,
@@ -355,7 +355,7 @@ class TurnMixin:
                     settings=self.settings,
                     session_dict=session_dict,
                     chunks=chunks,
-                    mastery_summary=self._mastery_summary(session_id),
+                    mastery_summary=self.mastery_summary(session_id),
                     mode=mode,
                     llm=llm,
                     conn=self.conn,

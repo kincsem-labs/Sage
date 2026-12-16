@@ -188,16 +188,6 @@ def due_cards(conn: sqlite3.Connection, session_id: str) -> list[dict]:
     return [_row_to_api(r) for r in rows]
 
 
-def all_cards(conn: sqlite3.Connection, session_id: str) -> list[dict]:
-    rows = rows_to_dicts(
-        conn.execute(
-            "SELECT * FROM review_cards WHERE session_id = ? ORDER BY due ASC",
-            (session_id,),
-        )
-    )
-    return [_row_to_api(r) for r in rows]
-
-
 def get_card(conn: sqlite3.Connection, card_id: str, session_id: str) -> dict | None:
     row = conn.execute(
         "SELECT * FROM review_cards WHERE id = ? AND session_id = ?",
