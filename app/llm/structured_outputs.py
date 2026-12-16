@@ -74,6 +74,19 @@ def _normalize_figure_html(html: str) -> str:
     return html.strip()
 
 
+_CSS_IMPORT_RE = re.compile(r"@import[^;]*;?", re.IGNORECASE)
+_CSS_URL_RE = re.compile(r"url\(\s*['\"]?([^'\")]*)['\"]?\s*\)", re.IGNORECASE)
+
+
+def _keep_internal_url(match: re.Match) -> str:
+    target = match.group(1).strip().lower()
+    return match.group(0) if target.startswith("#") else ""
+
+
+def _strip_figure_css_exfil(html: str) -> str:
+    return _CSS_URL_RE.sub(_keep_internal_url, _CSS_IMPORT_RE.sub("", html))
+
+
 def validate_output(raw: Any, output_kind: str):
     if output_kind == "chat":
         draft = ChatOutputDraft.model_validate(raw)
@@ -153,6 +166,7 @@ def validate_output(raw: Any, output_kind: str):
         draft = FigureOutputDraft.model_validate(raw)
         title = draft.title.strip()
         html = _normalize_figure_html(draft.html)
+        html = _strip_figure_css_exfil(html)
         if not title or not html:
             raise ValueError("empty_text")
         if "<script" in html.lower():

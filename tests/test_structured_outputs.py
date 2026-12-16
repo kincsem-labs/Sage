@@ -247,6 +247,21 @@ def test_validate_figure_normalizes_fragment_and_rejects_script():
         validate_output({"title": "t", "html": "<figure><p>text only</p></figure>"}, "figure")
 
 
+def test_figure_css_exfil_beacons_are_stripped():
+    html = (
+        '<figure><svg viewBox="0 0 10 10">'
+        '<defs><linearGradient id="g"></linearGradient></defs>'
+        '<rect fill="url(#g)" style="fill:url(#g)"/></svg>'
+        '<style>@import url(http://evil/x.css); .a{color:red}</style>'
+        "</figure>"
+    )
+    result = validate_output({"title": "t", "html": html}, "figure")
+    out = result.html
+    assert "@import" not in out
+    assert "evil" not in out
+    assert "url(#g)" in out
+
+
 def test_request_output_figure_roundtrip():
     llm = FakeLLM()
     llm.complete_json_responses = [

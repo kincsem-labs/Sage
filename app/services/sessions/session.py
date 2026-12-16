@@ -110,7 +110,10 @@ class SessionService(TurnMixin):
             )
         ]
         mastery = rows_to_dicts(
-            self.conn.execute("SELECT * FROM mastery_topics ORDER BY label")
+            self.conn.execute(
+                "SELECT * FROM mastery_topics WHERE session_id = ? ORDER BY label",
+                (session_id,),
+            )
         )
         preferences = (
             row_to_dict(

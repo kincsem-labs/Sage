@@ -8,12 +8,37 @@ from fastapi.responses import FileResponse, JSONResponse
 from app.api.deps import handle_value_error
 from app.config import Settings, get_app_settings
 from app.db import get_conn, row_to_dict
-from app.errors import NotFoundError
+from app.errors import FileTooLargeError, NotFoundError
 from app.llm.messages import format_location
 from app.models import FileRecord
 from app.services.files import FileService
 
 router = APIRouter()
+
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+async def _read_capped(upload: UploadFile, limit_bytes: int) -> bytes:
+    declared = getattr(upload, "size", None)
+    if isinstance(declared, int) and declared > limit_bytes:
+        raise FileTooLargeError(
+            f"File {upload.filename or '(unnamed)'!r} exceeds the "
+            f"{limit_bytes // (1024 * 1024)} MB per-file limit."
+        )
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit_bytes:
+            raise FileTooLargeError(
+                f"File {upload.filename or '(unnamed)'!r} exceeds the "
+                f"{limit_bytes // (1024 * 1024)} MB per-file limit."
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @router.post("/api/files", response_model=list[FileRecord])
@@ -23,9 +48,10 @@ async def upload_files(
     settings: Settings = Depends(get_app_settings),
 ) -> list[FileRecord]:
     service = FileService(conn, settings)
+    limit_bytes = settings.max_upload_mb * 1024 * 1024
     results: list[FileRecord] = []
     for upload in files:
-        content = await upload.read()
+        content = await _read_capped(upload, limit_bytes)
         try:
             results.append(
                 service.save_upload(
@@ -77,7 +103,14 @@ async def download_file(
     blob, mime, name = FileService(conn, settings).download(file_id)
     safe = "".join(c if c.isalnum() or c in " ._-" else "_" for c in name) or "file"
     disposition = f"inline; filename=\"file\"; filename*=UTF-8''{quote(safe)}"
-    return FileResponse(str(blob), media_type=mime, headers={"Content-Disposition": disposition})
+    return FileResponse(
+        str(blob),
+        media_type=mime,
+        headers={
+            "Content-Disposition": disposition,
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/api/files/{file_id}/excerpts")

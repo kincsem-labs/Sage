@@ -335,6 +335,9 @@ const input = document.getElementById('message-input');
 const sendBtn = document.getElementById('send-btn');
 const stopBtn = document.getElementById('stop-btn');
 const composerStatus = document.getElementById('composer-status');
+// top-level so the home-mode toggle and the session-create catch can reach it
+// (it used to live only inside the attach-fix IIFE and threw ReferenceError)
+function set_status(t){ if(composerStatus) composerStatus.textContent = t || ''; }
 
 const sidebar=document.getElementById('sidebar');const backdrop=document.getElementById('sidebar-backdrop');const menu_btn=document.getElementById('menu-btn');const mobile_query=window.matchMedia('(max-width:1023px)');const reduced_motion={matches:false};/*animations force-enabled*/
 function reconcile_sidebar(){try{ if(!sidebar||!backdrop||!menu_btn) return; /* home: always start collapsed for a clean launchpad */ sidebar.classList.add('collapsed');backdrop.classList.remove('open');menu_btn.setAttribute('aria-expanded',String(!sidebar.classList.contains('collapsed')))}catch(e){}}
@@ -346,6 +349,7 @@ document.getElementById('menu-btn')?.addEventListener('click', toggleSidebar);ba
 document.querySelectorAll('.sidebar__header').forEach(b=> b.addEventListener('click',()=>{ const sec=b.closest('.sidebar__section'); if(!sec) return; const open=sec.classList.toggle('open');b.setAttribute('aria-expanded',String(open))}));
 
 function renderMd(t){return marked.parse(t,{breaks:true,gfm:true})}
+function is_safe_url(v){const m=v.match(/^([a-z][a-z0-9+.-]*):/);return !m||m[1]==='http'||m[1]==='https'||m[1]==='mailto';}
 function sanitize_html(html){
   const template=document.createElement('template');
   template.innerHTML=html;
@@ -357,8 +361,10 @@ function sanitize_html(html){
       const name=attribute.name.toLowerCase();
       const value=attribute.value.trim().toLowerCase();
       const allowed_attribute=name==='alt'||name==='class'||name==='height'||name==='href'||name==='rel'||name==='target'||name==='title'||name==='width'||name==='src';
-      if(!allowed_attribute||name.startsWith('on')||name==='style'||((name==='href'||name==='src')&&(value.startsWith('javascript:')||value.startsWith('data:'))))node.removeAttribute(attribute.name);
+      const compact=value.replace(/\s+/g,'');
+      if(!allowed_attribute||name.startsWith('on')||name==='style'||((name==='href'||name==='src')&&!is_safe_url(compact)))node.removeAttribute(attribute.name);
     });
+    if(node.tagName==='A'&&(node.getAttribute('target')||'').toLowerCase()==='_blank'){node.setAttribute('rel','noopener noreferrer');}
   });
   return template.innerHTML;
 }
