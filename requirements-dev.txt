@@ -1,0 +1,6 @@
+# Development / test extras. Installed by CI and local dev runs;
+# never by the production Docker image (see Dockerfile).
+-r requirements.txt
+
+pytest==9.1.1
+pytest-asyncio==1.4.0
