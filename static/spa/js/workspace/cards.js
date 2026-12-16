@@ -189,7 +189,6 @@ export function buildQuizCard(envelope, artifact) {
     const qtext = document.createElement('div');
     qtext.className = 'artifact-card__quiz-qtext';
     qtext.textContent = `${qi + 1}. ${q.question}`;
-    qtext.addEventListener('animationend', () => qtext.classList.add('typed'), { once: true });
     const options = document.createElement('div');
     options.className = 'artifact-card__quiz-options';
     options.setAttribute('role', 'radiogroup');

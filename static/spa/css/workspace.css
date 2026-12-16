@@ -92,13 +92,12 @@
 /* Button-first UI: persistent quick-reply chips above the composer */
 .quick-chips{display:flex;gap:var(--space-2);flex-wrap:wrap;padding:0 var(--space-3) var(--space-2)}
 .quick-chips:empty{display:none}
-.quick-chip{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:18px;font-size:13px;font-weight:500;color:var(--fg);background:var(--surface);border:1px solid var(--border);cursor:pointer;transition:all var(--dur) var(--ease);animation:chip-in 220ms var(--ease) both}
+.quick-chip{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:18px;font-size:13px;font-weight:500;color:var(--fg);background:var(--surface);border:1px solid var(--border);cursor:pointer;transition:all var(--dur) var(--ease)}
 .quick-chip:hover{border-color:var(--accent);color:var(--accent);transform:translateY(-1px)}
 .quick-chip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .quick-chip--primary{background:var(--accent);color:var(--bg);border-color:var(--accent)}
 .quick-chip--primary:hover{opacity:0.85;color:var(--bg)}
 .quick-chip.chip-out{opacity:0;transform:translateY(4px);transition:opacity 160ms var(--ease),transform 160ms var(--ease)}
-@keyframes chip-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .composer-toolbar{display:flex;align-items:center;gap:var(--space-1);flex-wrap:wrap;padding:0 var(--space-3) var(--space-2)}
 .composer-toolbar__btn:disabled{opacity:0.5;cursor:not-allowed}
 .input-bar__wrapper{display:flex;align-items:flex-end;gap:var(--space-2);background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--space-3) var(--space-2) var(--space-2) var(--space-4);transition:border-color var(--dur) var(--ease),background var(--dur) var(--ease)}
@@ -161,11 +160,7 @@
 .artifact-card__quiz-question{padding:var(--space-3) 0;border-top:1px solid var(--border-soft)}
 .artifact-card__quiz-question:first-child{border-top:0}
 .artifact-card__quiz-qtext{font-family:var(--font-display);font-size:15px;font-weight:500;color:var(--fg);margin-bottom:var(--space-3);line-height:1.4}
-/* Spec quiz typing: question types in with blinking cursor; .typed unwraps to normal flow */
-.artifact-card[data-kind="quiz"].visible .artifact-card__quiz-qtext:not(.typed){overflow:hidden;white-space:nowrap;border-right:2px solid var(--accent);width:0;max-width:100%;animation:sageTypewriter 900ms steps(28) .15s forwards,sageCursor .8s step-end infinite}
-@keyframes sageTypewriter{to{width:100%}}
-@keyframes sageCursor{50%{border-color:transparent}}
-.artifact-card__quiz-qtext.typed{overflow:visible;white-space:normal;border-right-color:transparent;width:auto}
+
 .artifact-card__quiz-option{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-3);border-radius:var(--r);font-size:13px;cursor:pointer;background:var(--overlay);border:1px solid transparent;transition:all var(--dur) var(--ease);text-align:left;width:100%;font-family:inherit;color:inherit}
 .artifact-card__quiz-option.selected{border-color:var(--accent);background:var(--accent-dim)}
 .artifact-card__quiz-option.selected.wrong{border-color:var(--love);background:rgba(235,111,146,0.1)}
@@ -188,45 +183,17 @@
 .illustrated-card__diagram{background:var(--surface-sunken);border-radius:5px;padding:var(--space-3);display:flex;align-items:center;justify-content:center}
 .illustrated-card__diagram svg{max-width:100%;height:auto;max-height:240px}
 .illustrated-card__fallback{font-size:12px;color:var(--muted);font-style:italic}
-.artifact-card[data-kind="mermaid"]{opacity:0;transform:translateX(30px)}
-.artifact-card[data-kind="mermaid"].visible{animation:artSlideRight 500ms var(--ease) forwards}
-@keyframes artSlideRight{to{opacity:1;transform:translateX(0)}}
-.artifact-card[data-kind="mermaid"] .artifact-card__diagram svg line{stroke-dasharray:40;stroke-dashoffset:40}
-.artifact-card[data-kind="mermaid"].visible .artifact-card__diagram svg line{animation:artDrawLine 600ms var(--ease) forwards}
-.artifact-card[data-kind="mermaid"].visible .artifact-card__diagram svg line:nth-child(1){animation-delay:200ms}
-.artifact-card[data-kind="mermaid"].visible .artifact-card__diagram svg line:nth-child(2){animation-delay:350ms}
-.artifact-card[data-kind="mermaid"].visible .artifact-card__diagram svg line:nth-child(3){animation-delay:500ms}
-.artifact-card[data-kind="mermaid"].visible .artifact-card__diagram svg line:nth-child(4){animation-delay:650ms}
-.artifact-card[data-kind="mermaid"] .artifact-card__diagram svg circle,.artifact-card[data-kind="mermaid"] .artifact-card__diagram svg text{opacity:0}
+/* every artifact card arrives as one piece: the shared sage-arrive fade with a
+   small lift. no slide-in, no line-draw, no per-option or per-item stagger —
+   the whole card (diagram, options, list and all) lands together. */
+.artifact-card[data-kind="mermaid"]{opacity:0}
+.artifact-card[data-kind="mermaid"].visible{animation:sage-arrive var(--dur-base) var(--ease) both}
 .artifact-card[data-kind="mermaid"] .artifact-card__diagram svg{max-width:100%;width:100%;height:auto;display:block}
-.artifact-card[data-kind="mermaid"].visible .artifact-card__diagram svg circle,.artifact-card[data-kind="mermaid"].visible .artifact-card__diagram svg text{animation:artFadeIn 400ms var(--ease) forwards}
-@keyframes artDrawLine{to{stroke-dashoffset:0}}
-@keyframes artFadeIn{to{opacity:1}}
-.artifact-card[data-kind="quiz"]{opacity:0;transform:translateY(8px)}
-.artifact-card[data-kind="quiz"].visible{animation:artifactReveal 500ms var(--ease) forwards}
-@keyframes artifactReveal{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
-@keyframes sageOptSlide{to{opacity:1;transform:translateX(0)}}
-.artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option{opacity:0;transform:translateX(12px);animation:sageOptSlide 350ms var(--ease) forwards}
-.artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option:nth-child(1){animation-delay:1100ms}
-.artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option:nth-child(2){animation-delay:1300ms}
-.artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option:nth-child(3){animation-delay:1500ms}
-.artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option:nth-child(4){animation-delay:1700ms}
-.artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option:nth-child(5){animation-delay:1900ms}
-.artifact-card[data-kind="quiz"].revealed .artifact-card__quiz-option.correct{box-shadow:0 0 24px rgba(156,207,216,0.35);position:relative;overflow:hidden}
-.artifact-card[data-kind="quiz"].revealed .artifact-card__quiz-option.correct::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(156,207,216,0.2),transparent);animation:artColorSweep 600ms var(--ease) forwards}
-@keyframes artColorSweep{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+.artifact-card[data-kind="quiz"]{opacity:0}
+.artifact-card[data-kind="quiz"].visible{animation:sage-arrive var(--dur-base) var(--ease) both}
 .artifact-card[data-kind="quiz"].revealed .artifact-card__quiz-option.incorrect{opacity:0.4}
 .artifact-card[data-kind="todo"]{opacity:0}
-.artifact-card[data-kind="todo"].visible{animation:artifactReveal 500ms var(--ease) forwards}
-.artifact-card[data-kind="todo"] .artifact-card__todo-item{opacity:0;transform:perspective(400px) rotateX(90deg)}
-.artifact-card[data-kind="todo"].visible .artifact-card__todo-item{animation:artFlipTodo 500ms var(--ease) forwards}
-.artifact-card[data-kind="todo"].visible .artifact-card__todo-item:nth-child(1){animation-delay:80ms}
-.artifact-card[data-kind="todo"].visible .artifact-card__todo-item:nth-child(2){animation-delay:200ms}
-.artifact-card[data-kind="todo"].visible .artifact-card__todo-item:nth-child(3){animation-delay:320ms}
-.artifact-card[data-kind="todo"].visible .artifact-card__todo-item:nth-child(4){animation-delay:440ms}
-.artifact-card[data-kind="todo"].visible .artifact-card__todo-item:nth-child(5){animation-delay:560ms}
-.artifact-card[data-kind="todo"].visible .artifact-card__todo-item:nth-child(6){animation-delay:680ms}
-@keyframes artFlipTodo{to{opacity:1;transform:perspective(400px) rotateX(0)}}
+.artifact-card[data-kind="todo"].visible{animation:sage-arrive var(--dur-base) var(--ease) both}
 @media(max-width:1023px){
 .sidebar{position:absolute;left:0;top:0;bottom:0;z-index:30;width:var(--sidebar-w);max-width:var(--sidebar-w);min-width:var(--sidebar-w)}
 .sidebar__close{display:grid}
@@ -236,31 +203,16 @@
 .composer-toolbar{flex-wrap:wrap}
 .topbar__title{max-width:32vw}
 }
-.modal_actions{display:flex;justify-content:flex-end;gap:var(--space-2);margin-top:var(--space-2)}
-.upload_zone{border:2px dashed var(--border);border-radius:var(--r);padding:var(--space-6) var(--space-4);text-align:center;cursor:pointer;transition:border-color 150ms var(--ease),background 150ms var(--ease)}
-.upload_zone_title{font-size:14px;font-weight:500;margin-bottom:4px}
-.upload_zone_hint{font-size:11px;color:var(--meta);font-family:var(--font-mono)}
-.upload_list{display:flex;flex-direction:column;gap:var(--space-2);max-height:180px;overflow-y:auto}
-.upload_item{display:flex;align-items:center;gap:var(--space-2);padding:6px 10px;background:var(--overlay);border-radius:6px;font-size:13px}
-.upload_item_name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.upload_item_size{font-family:var(--font-mono);font-size:11px;color:var(--meta);flex-shrink:0}
-.upload_item_remove{display:grid;place-items:center;width:22px;height:22px;border-radius:6px;color:var(--meta)}
-.upload_item_remove:hover{background:var(--surface-warm);color:var(--fg)}
-.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 16px;border-radius:var(--r);font-size:13px;font-weight:500;transition:background 150ms var(--ease),color 150ms var(--ease)}
-.btn_primary{background:var(--accent);color:var(--bg)}
-.btn_primary:hover{background:var(--accent-hover)}
-.btn_primary:disabled{opacity:0.5;cursor:not-allowed}
-.btn_ghost{background:var(--overlay);color:var(--muted)}
-.btn_ghost:hover{background:var(--surface-warm);color:var(--fg)}
+/* btn/upload_zone/upload_item/modal primitives live in pages.css now (loaded
+   globally); only workspace-specific overrides stay here. */
 
 /* ---- chat surface ------------------------------------------------------- */
 .chat{flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0;min-height:0}
 .chat__messages{flex:1;overflow-y:auto;padding:var(--space-6) var(--space-4);display:flex;flex-direction:column;gap:var(--space-2)}
 
-/* message arrival. one rise+fade per message, no nth-child stagger: a fresh
-   message animates when it lands, history renders instantly (.msg--instant). */
-@keyframes sage-msg-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
-.msg{display:flex;flex-direction:column;max-width:760px;width:100%;margin:0 auto;padding:var(--space-3) 0;animation:sage-msg-in 480ms var(--ease) both}
+/* message arrival. one soft rise per message from the shared vocabulary: a
+   fresh message animates when it lands, history renders instantly (.msg--instant). */
+.msg{display:flex;flex-direction:column;max-width:760px;width:100%;margin:0 auto;padding:var(--space-3) 0;animation:sage-arrive var(--dur-base) var(--ease) both}
 .msg--instant{animation:none}
 .msg--user{align-items:flex-end}
 .msg--assistant{align-items:flex-start}
@@ -280,14 +232,16 @@
 .msg__bubble blockquote{border-left:2px solid var(--accent);padding-left:var(--space-4);color:var(--muted);margin:var(--space-3) 0;font-style:italic}
 .msg__bubble h1,.msg__bubble h2,.msg__bubble h3{font-family:var(--font-display);color:var(--fg);margin:var(--space-4) 0 var(--space-2);line-height:1.3}
 
-/* word-by-word entrance for streamed prose. one shared rhythm with cards. */
-.word{display:inline-block;opacity:0;transform:translateY(4px);animation:wordIn 350ms var(--ease) forwards}
-@keyframes wordIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+/* the agent's status lands here, inside the reply's own placeholder — not in a
+   toolbar under the composer. quiet mono line, meta colour, sits above the bar. */
+.thinking-status{font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--meta);padding-bottom:var(--space-2)}
+.thinking-status:empty{display:none}
+.chat-status-line{font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--meta);max-width:760px;width:100%;margin:0 auto;padding:var(--space-1) var(--space-4)}
+.chat-status-line:empty{display:none}
 
 /* typing indicator: a single sweeping bar, same gradient language as motion. */
 .typing-indicator{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) 0}
-.typing-indicator__bar{width:80px;height:4px;border-radius:2px;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:200% 100%;animation:gradientSweep 1.2s ease infinite}
-@keyframes gradientSweep{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.typing-indicator__bar{width:80px;height:4px;border-radius:2px;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:200% 100%;animation:sage-sweep 1.2s linear infinite}
 
 /* citation / source chips row under a reply. */
 .cite-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:var(--space-2);max-width:100%}
@@ -347,15 +301,9 @@
 .sidebar__item-dot.error{background:var(--love)}
 .sidebar__item-meta{font-size:11px;color:var(--meta);flex-shrink:0}
 
-/* ---- modals (upload / attach) ------------------------------------------- */
-.modal{position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center}
-.modal.open{display:flex}
-.modal_backdrop{position:absolute;inset:0;background:rgba(0,0,0,0.6)}
-.modal_dialog{position:relative;width:90%;max-width:560px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);padding:var(--space-5);z-index:1;display:flex;flex-direction:column;gap:var(--space-3);animation:sage-msg-in var(--dur-base) var(--ease) both}
-.modal_head{display:flex;align-items:center;justify-content:space-between}
-.modal_title{font-family:var(--font-display);font-size:20px;font-weight:500}
-.modal_hint{font-size:12px;color:var(--meta);line-height:1.5}
-.upload_zone:hover,.upload_zone.dragover{border-color:var(--accent);background:var(--accent-dim)}
+/* ---- modals: base styles live in pages.css; workspace keeps only what is
+   unique to its upload/attach dialogs. ------------------------------------ */
+#upload-modal .modal_dialog, #attach-modal .modal_dialog { max-width: 520px; }
 
 /* ---- workspace layout: session panel + chat + artifacts rail ------------- */
 .workspace{flex:1;display:flex;min-height:0;overflow:hidden;background:var(--bg)}

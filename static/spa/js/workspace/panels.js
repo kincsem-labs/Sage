@@ -338,8 +338,9 @@ export async function setGroundingMode(ws, mode) {
     if (btn) { btn.dataset.mode = mode; btn.textContent = mode === 'strict' ? 'mode: strict' : 'mode: normal'; }
     const badge = ws.phaseBadge;
     if (badge) badge.dataset.grounding = mode;
-    ws.core.setComposerStatus(ws, mode === 'strict' ? 'strict. PDF-first, no web' : 'normal. all + web search');
-    setTimeout(() => ws.core.setComposerStatus(ws, ''), 2000);
+    // mode changes confirm through the toast, not a toolbar status line: the
+    // composer toolbar no longer carries status text in the remake.
+    ws.core.showComposerToast(ws, mode === 'strict' ? 'Strict grounding: only your files.' : 'Grounded: sources and general knowledge.');
   } catch (e) {
     ws.core.setComposerError(ws, (e && e.message) ? e.message : 'Could not switch mode.');
     setTimeout(() => ws.core.clearComposerError(ws), 3000);

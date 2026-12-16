@@ -71,34 +71,25 @@
   --shadow-2: 0 6px 24px rgba(0, 0, 0, 0.35);
 }
 
-/* the single entrance vocabulary. one rise+fade used by messages, cards, chips,
-   and lists so everything shares a rhythm. */
-@keyframes sage-rise {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes sage-rise-small {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes sage-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-@keyframes sage-word-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes sage-sweep {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
-}
-@keyframes sage-pulse {
-  0%, 100% { opacity: 0.35; }
-  50% { opacity: 1; }
-}
+/* ---- the motion vocabulary (remake) --------------------------------------
+   one arrival, one exit, one route transition. everything in the app uses
+   these four keyframes and nothing else. there is no per-word cascade, no
+   per-card stagger, no typewriter: a surface either is there or arrives
+   softly as a whole. that is what keeps the whole app feeling connected. */
 
-/* route-level motion: the whole view rises in, the old one fades down. */
+/* the arrival: a short fade with a small lift. used by views, messages,
+   dialogs, cards, lists — anything that appears. 260ms is long enough to be
+   felt, short enough that a stream of turns never queues up behind it. */
+@keyframes sage-arrive {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* the departure: the arrival played backwards, a touch quicker. */
+@keyframes sage-depart {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+/* route-level: the whole view arrives; the old one departs. */
 @keyframes sage-view-in {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -106,6 +97,15 @@
 @keyframes sage-view-out {
   from { opacity: 1; }
   to { opacity: 0; }
+}
+
+/* the only two motion utilities. motion.js adds these; css animates. */
+.sage-arrive {
+  animation: sage-arrive var(--dur-base) var(--ease) both;
+  animation-delay: var(--sage-delay, 0ms);
+}
+.sage-depart {
+  animation: sage-depart var(--dur-fast) var(--ease-in) both;
 }
 .sage-view-in {
   animation: sage-view-in var(--dur-page) var(--ease) both;
@@ -115,29 +115,18 @@
   pointer-events: none;
 }
 
-/* motion utility classes. motion.js adds these; css does the actual animation.
-   --sage-delay lets a stagger set a per-item offset without inline styles. */
-.sage-enter {
-  animation: sage-rise var(--dur-base) var(--ease) both;
-  animation-delay: var(--sage-delay, 0ms);
+/* kept for non-motion uses: the backdrop fade and the pending dot pulse. */
+@keyframes sage-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
-.sage-enter-small {
-  animation: sage-rise-small var(--dur-fast) var(--ease) both;
-  animation-delay: var(--sage-delay, 0ms);
+@keyframes sage-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
 }
-.sage-fade {
-  animation: sage-fade var(--dur-base) var(--ease) both;
-  animation-delay: var(--sage-delay, 0ms);
-}
-.sage-exit {
-  animation: sage-fade var(--dur-fast) var(--ease-in) reverse both;
-}
-.sage-word {
-  display: inline-block;
-  opacity: 0;
-  transform: translateY(4px);
-  animation: sage-word-in 320ms var(--ease) forwards;
-  animation-delay: var(--sage-delay, 0ms);
+@keyframes sage-sweep {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
 
 /* reduced motion: collapse everything to instant. motion.js also checks this in

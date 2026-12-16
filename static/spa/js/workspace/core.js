@@ -3,7 +3,6 @@
    shared `ws` context (state + dom refs) so nothing leaks to globals. */
 
 import { escapeHtml as esc, sanitizeHtml } from '../dom.js';
-import { enabled as motionOn } from '../motion.js';
 
 export const API = '/api';
 export const ARTIFACT_KIND = { DIAGRAM: 'mermaid', QUIZ: 'quiz', TODO: 'todo', FIGURE: 'figure' };
@@ -202,87 +201,19 @@ export function renderChatMermaid(root) {
 
 let ws_box_root = null; // set by createCore; renderChatMermaid defaults to the chat box.
 
-// word-by-word entrance for prose. skips code/math nodes; delay is capped so a
-// long paragraph doesn't take seconds to appear. safety net forces visibility
-// after the cascade so a dropped animationend can't leave text invisible.
-export function wrapWords(container) {
-  try {
-    if (!container || !motionOn()) return;
-    if (container.dataset.wordWrapped === '1') return;
-    let word_idx = 0;
-    function walk(node) {
-      try {
-        if (node.nodeType === 1) {
-          const tag = node.tagName;
-          if (tag === 'PRE' || tag === 'CODE' || tag === 'SCRIPT' || tag === 'STYLE') return;
-          if (node.classList && node.classList.contains('word')) return;
-          const children = Array.from(node.childNodes);
-          children.forEach(walk);
-        } else if (node.nodeType === 3) {
-          const text = node.textContent;
-          if (!text || !text.trim()) return;
-          if (text.includes('$') || text.includes('\\(') || text.includes('\\[')) return;
-          const parent = node.parentElement;
-          if (parent && parent.closest && parent.closest('pre,code')) return;
-          const tokens = text.split(/(\s+)/);
-          if (tokens.length === 1 && tokens[0] === '') return;
-          const frag = document.createDocumentFragment();
-          tokens.forEach((tok) => {
-            if (tok === '') return;
-            if (/^\s+$/.test(tok)) {
-              frag.appendChild(document.createTextNode(tok));
-            } else {
-              const span = document.createElement('span');
-              span.className = 'word';
-              span.textContent = tok;
-              span.style.animationDelay = `${Math.min(word_idx * 32, 2000)}ms`;
-              word_idx += 1;
-              frag.appendChild(span);
-            }
-          });
-          if (frag.childNodes.length) node.replaceWith(frag);
-        }
-      } catch (e) { /* a bad node never blocks the rest */ }
-    }
-    walk(container);
-    container.dataset.wordWrapped = '1';
-    const words = container.querySelectorAll('.word');
-    if (words.length) {
-      const max_delay = Math.min((words.length - 1) * 32, 2000) + 400;
-      setTimeout(() => {
-        words.forEach((w) => {
-          if (getComputedStyle(w).opacity === '0') {
-            w.style.opacity = '1';
-            w.style.transform = 'none';
-          }
-        });
-      }, max_delay + 50);
-    }
-  } catch (e) { /* never throw into the render path */ }
-}
+// the remake killed the word-by-word cascade: prose arrives as one piece with
+// the message, never word by word. wrapWords/animateWords/wrapQuizWords stay
+// as no-op names so older call sites never throw, and showCard just marks the
+// card visible (the css arrival animation does the rest).
+export function wrapWords() { /* no-op: one calm arrival, no cascade */ }
+export function animateWords() { /* no-op */ }
+export function wrapQuizWords() { /* no-op */ }
 
-export function animateWords(element) {
-  try { wrapWords(element); } catch (e) { /* noop */ }
-}
-
-export function wrapQuizWords(card) {
-  try {
-    if (!card || !motionOn()) return;
-    // qtext uses the typewriter animation, skip word-wrapping to avoid double animation
-    card.querySelectorAll('.artifact-card__quiz-question').forEach((qtext) => {
-      if (qtext.dataset.wordWrapped === '1') return;
-      if (qtext.querySelector('.word')) return;
-      wrapWords(qtext);
-    });
-  } catch (e) { /* noop */ }
-}
-
-// reveal a freshly-built card: add .visible (css transition) + word entrance.
+// reveal a freshly-built card: add .visible, which triggers the single
+// sage-arrive css animation. no per-word or per-option choreography.
 export function showCard(card) {
-  setTimeout(() => {
-    card.classList.add('visible');
-    wrapQuizWords(card);
-  }, 60);
+  if (!card) return;
+  requestAnimationFrame(() => card.classList.add('visible'));
 }
 
 export function formatMarker(n) {
@@ -305,10 +236,43 @@ export function saveTodoState(artifactId, state) {
   try { localStorage.setItem(todoStorageKey(artifactId), JSON.stringify(state)); } catch (e) { /* noop */ }
 }
 
-// ---- composer status / error / toast -------------------------------------
+// ---- status / error / toast -----------------------------------------------
+//
+// the remake: agent status ("searching the web…", "generating quiz…") lives
+// where the agent responds — inside the typing indicator in the chat flow —
+// never in a toolbar under the composer. setComposerStatus keeps its name
+// (turn.js and the upload flows call it through ws.core) but writes to the
+// status line inside the live typing indicator. when no turn is in flight
+// there is nothing to annotate, so it is a no-op; the upload/attach modals
+// carry their own inline status and confirmations ride the toast.
 
 export function setComposerStatus(ws, message) {
-  if (ws.composerStatus) ws.composerStatus.textContent = message || '';
+  if (!ws.box) return;
+  const text = message || '';
+  // preferred home: the status line inside the live typing indicator, right
+  // where Sage's reply is about to land.
+  let line = ws.box.querySelector('#typing-indicator .thinking-status');
+  if (!line) {
+    if (!text) {
+      // nothing to show and no indicator: make sure no stale line lingers.
+      const stale = ws.box.querySelector('#chat-status-line');
+      if (stale) stale.remove();
+      return;
+    }
+    // streaming already started (indicator gone): a status line rides at the
+    // bottom of the chat flow, still in the conversation, not the toolbar.
+    line = ws.box.querySelector('#chat-status-line');
+    if (!line) {
+      line = document.createElement('div');
+      line.id = 'chat-status-line';
+      line.className = 'chat-status-line';
+      line.setAttribute('aria-live', 'polite');
+      ws.box.appendChild(line);
+      ws.box.scrollTop = ws.box.scrollHeight;
+    }
+  }
+  line.textContent = text;
+  if (text) ws.box.scrollTop = ws.box.scrollHeight;
 }
 
 export function setComposerError(ws, message) {
@@ -487,7 +451,12 @@ export function addTypingIndicator(ws) {
   const d = document.createElement('div');
   d.className = 'msg msg--assistant';
   d.id = 'typing-indicator';
-  d.innerHTML = `<div class="msg__role">Sage</div><div class="msg__bubble"><div class="typing-indicator"><div class="typing-indicator__bar"></div></div></div>`;
+  // the status line lives here, inside the reply's own placeholder, so agent
+  // activity ("searching the web…") appears where Sage is about to respond.
+  d.innerHTML = '<div class="msg__role">Sage</div><div class="msg__bubble">'
+    + '<div class="thinking-status" aria-live="polite"></div>'
+    + '<div class="typing-indicator"><div class="typing-indicator__bar"></div></div>'
+    + '</div>';
   ws.box.appendChild(d);
   ws.box.scrollTop = ws.box.scrollHeight;
   return d;
@@ -496,6 +465,10 @@ export function addTypingIndicator(ws) {
 export function removeTypingIndicator(ws) {
   const el = ws.box.querySelector('#typing-indicator');
   if (el) el.remove();
+  // the floating status line only exists while a reply is landing; once the
+  // real message takes over it is redundant.
+  const stale = ws.box.querySelector('#chat-status-line');
+  if (stale) stale.remove();
 }
 
 // never allow two streaming bubbles: drop a stale one so ids stay unique and

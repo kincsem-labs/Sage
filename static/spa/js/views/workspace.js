@@ -6,8 +6,7 @@
    context so nothing leaks across navigations. */
 
 import { el } from '../dom.js';
-import { enter, stagger } from '../motion.js';
-import { collapseShellSidebar, restoreShellSidebar } from '../app.js';
+import { arrive } from '../motion.js';
 import { API, phaseLabel, createCore, ensureMermaid } from '../workspace/core.js';
 import { appendArtifact, startProbeBatch, renderAnsweredQuestions, stripAllQuestions } from '../workspace/cards.js';
 import { sendMessage, queueProbeReply } from '../workspace/turn.js';
@@ -30,8 +29,8 @@ function ensureStyles() {
 
 export default function mount(root, ctx) {
   ensureStyles();
-  // fold the global shell nav away; the workspace brings its own session panel.
-  collapseShellSidebar();
+  // the remake: the workspace keeps its own session panel (plan, sessions,
+  // files) beside the chat. the masthead nav stays put above it.
   // lazy-load the diagram renderer so plans/quizzes are ready when they land.
   ensureMermaid();
 
@@ -83,9 +82,10 @@ export default function mount(root, ctx) {
     el('button', { class: 'btn-hub', id: 'cta-continue', type: 'button', style: 'background:var(--surface-raised);color:var(--fg);border:1px solid var(--muted)', text: 'Continue chat' }),
     el('button', { class: 'btn-hub', id: 'cta-new', type: 'button', style: 'background:var(--surface-raised);color:var(--fg);border:1px solid var(--muted)', text: 'Start a new lesson' }),
   ]);
-  const composerStatus = el('span', { class: 'composer-toolbar__status', 'aria-live': 'polite' });
+  // the remake: no status text in the composer toolbar. agent activity lives
+  // in the chat flow, inside the typing indicator, where the reply lands.
   const modeBtn = el('button', { class: 'mode-btn', id: 'mode-btn', type: 'button', dataset: { mode: 'grounded' }, title: 'Toggle: strict keeps to your files, normal adds general knowledge and web search', text: 'mode: normal' });
-  const composerToolbar = el('div', { class: 'composer-toolbar', role: 'toolbar', 'aria-label': 'Composer' }, [composerStatus, modeBtn]);
+  const composerToolbar = el('div', { class: 'composer-toolbar', role: 'toolbar', 'aria-label': 'Composer' }, [modeBtn]);
   const input = el('textarea', { class: 'input-bar__textarea', id: 'message-input', placeholder: 'Reply to Sage…', rows: '1', 'aria-label': 'Message' });
   const attachBtn = el('button', { class: 'icon-btn', id: 'attach-btn', type: 'button', 'aria-label': 'Attach', style: 'width:28px;height:28px;color:var(--meta)', html: '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M15 9l-5.3 5.3a3.5 3.5 0 01-5-5L10.7 3.3a2.3 2.3 0 013.3 3.3L9 11.6a1.2 1.2 0 01-1.6-1.6L12.7 5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>' });
   const stopBtn = el('button', { class: 'input-bar__stop', id: 'stop-btn', type: 'button', 'aria-label': 'Stop generating', html: '<svg width="18" height="18" viewBox="0 0 18 18" fill="none"><rect x="4" y="4" width="10" height="10" rx="2" fill="currentColor"/></svg>' });
@@ -110,7 +110,8 @@ export default function mount(root, ctx) {
   const wsMain = el('div', { class: 'ws-main' }, [chat]);
   const workspace = el('div', { class: 'workspace' }, [panel, wsMain, rail]);
   root.appendChild(workspace);
-  enter(workspace);
+  // the router's viewIn already carries the whole surface in as one piece;
+  // no extra entrance here.
 
   // ---- shared context -----------------------------------------------------
   const ws = {
@@ -135,7 +136,7 @@ export default function mount(root, ctx) {
     _probeWaiters: [],
     // dom refs
     box: messages, input, sendBtn, stopBtn, attachBtn,
-    composerStatus, composerError, composerToast, quickChips,
+    composerError, composerToast, quickChips,
     phaseBadge: root.querySelector('#phase-badge'),
     sessionTitle: root.querySelector('#session-title'),
     planNodes: root.querySelector('#plan-nodes'),
@@ -351,16 +352,16 @@ export default function mount(root, ctx) {
     const fd = new FormData();
     for (const f of files) fd.append('files', f);
     try {
-      ws.core.setComposerStatus(ws, 'uploading…');
+      // the modal's own inline status line carries the upload feedback; no
+      // chat status needed here since this is not a turn.
       uploadStatus.textContent = 'Uploading…';
       const r = await fetch(`${API}/files`, { method: 'POST', body: fd });
       if (!r.ok) { const err = await r.json().catch(() => ({})); throw new Error(err.detail || `Upload failed: ${r.status}`); }
       const uploaded = await r.json();
       uploadStatus.textContent = 'Upload complete';
-      ws.core.setComposerStatus(ws, 'upload complete');
       await linkFilesToSession(uploaded);
       if (ws.sessionId) loadSession(ws.sessionId);
-      setTimeout(() => { ws.core.setComposerStatus(ws, ''); uploadStatus.textContent = ''; }, 1500);
+      setTimeout(() => { uploadStatus.textContent = ''; }, 1500);
     } catch (e) {
       const msg = e && e.message ? e.message : 'Upload failed';
       ws.core.setComposerError(ws, msg);
@@ -372,7 +373,6 @@ export default function mount(root, ctx) {
   uploadSubmit.addEventListener('click', async () => {
     if (!pending_files.length) return;
     uploadSubmit.disabled = true; uploadSubmit.textContent = 'Uploading…';
-    ws.core.setComposerStatus(ws, 'uploading…');
     uploadStatus.textContent = 'Uploading…';
     const fd = new FormData();
     for (const f of pending_files) fd.append('files', f);
@@ -381,10 +381,9 @@ export default function mount(root, ctx) {
       if (!r.ok) { const err = await r.json().catch(() => ({})); throw new Error(err.detail || `Upload failed: ${r.status}`); }
       const uploaded = await r.json();
       uploadStatus.textContent = 'Upload complete';
-      ws.core.setComposerStatus(ws, 'upload complete');
       await linkFilesToSession(uploaded);
       if (ws.sessionId) loadSession(ws.sessionId);
-      setTimeout(() => { closeUpload(); ws.core.setComposerStatus(ws, ''); }, 800);
+      setTimeout(() => { closeUpload(); }, 800);
     } catch (e) {
       const msg = e && e.message ? e.message : 'Upload failed';
       ws.core.setComposerError(ws, msg);
@@ -476,8 +475,7 @@ export default function mount(root, ctx) {
       closeAttach();
       await loadSession(ws.sessionId);
       attachStatus.textContent = '';
-      ws.core.setComposerStatus(ws, 'Files attached');
-      setTimeout(() => ws.core.setComposerStatus(ws, ''), 1500);
+      ws.core.showComposerToast(ws, `\u2713 ${chosen.length} file${chosen.length === 1 ? '' : 's'} attached.`);
     } catch (_) {
       attachStatus.textContent = 'Could not attach files. Try again.';
       attachSubmit.disabled = false;
@@ -518,6 +516,21 @@ export default function mount(root, ctx) {
   };
   document.addEventListener('keydown', onKey);
 
+  // session rows in the panel open the session they name (click or enter).
+  ws.sessionsList.addEventListener('click', (e) => {
+    const item = e.target.closest('.sidebar__item[data-session-id]');
+    if (!item) return;
+    e.preventDefault();
+    loadSession(item.dataset.sessionId);
+  });
+  ws.sessionsList.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const item = e.target.closest('.sidebar__item[data-session-id]');
+    if (!item) return;
+    e.preventDefault();
+    loadSession(item.dataset.sessionId);
+  });
+
   // ---- boot ---------------------------------------------------------------
   if (sid) {
     loadSession(sid);
@@ -525,7 +538,6 @@ export default function mount(root, ctx) {
     ws.box.innerHTML = '<div class="file-viewer__empty">No session selected. Pick one from the panel, or type a goal below to start a new lesson.</div>';
     loadSessionsList(ws);
   }
-  stagger(panel.querySelectorAll('.sidebar__section'), { step: 40 });
 
   // ---- teardown -----------------------------------------------------------
   return () => {
@@ -534,6 +546,5 @@ export default function mount(root, ctx) {
     document.removeEventListener('keydown', onKey);
     panelObserver.disconnect();
     uploadModal.remove(); attachModal.remove(); fileInput.remove();
-    restoreShellSidebar();
   };
 }

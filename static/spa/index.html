@@ -4,11 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Sage</title>
+  <base href="/spa/" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/tokens.css" />
   <link rel="stylesheet" href="css/shell.css" />
+  <link rel="stylesheet" href="css/pages.css" />
   <!-- markdown + math, same sources the old pages used -->
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script>
@@ -17,55 +19,23 @@
   <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
 </head>
 <body>
-  <!-- persistent shell: topbar + sidebar stay mounted across route changes so
-       navigation feels like one continuous surface, not full page loads. -->
+  <!-- the remake: one quiet masthead. no hamburger, no drawer, no collapsible
+       sections — a lesson page, not a dashboard. the wordmark and plain-text
+       nav live on a single line; everything below is the page itself. -->
   <div class="app">
-    <header class="topbar">
-      <button class="icon-btn" id="menu-btn" aria-label="Toggle navigation">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg>
-      </button>
-      <a class="logo" href="#/">Sage<span>.</span></a>
-      <div class="topbar__spacer"></div>
-      <span class="composer-status" id="composer-status" aria-live="polite"></span>
+    <header class="masthead">
+      <a class="wordmark" href="#/">Sage</a>
+      <nav class="masthead__nav" aria-label="Primary">
+        <a class="nav-link" href="#/workspace" data-nav="/workspace">Session</a>
+        <a class="nav-link" href="#/library" data-nav="/library">Library</a>
+        <a class="nav-link" href="#/sessions" data-nav="/sessions">Sessions</a>
+        <a class="nav-link" href="#/settings" data-nav="/settings">Settings</a>
+        <a class="nav-link" href="#/health" data-nav="/health">Health</a>
+      </nav>
     </header>
 
-    <div class="layout">
-      <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
-      <nav class="sidebar" id="sidebar" aria-label="Primary">
-        <div class="sidebar__section open">
-          <button class="sidebar__header" type="button">
-            <span>Workspace</span>
-            <svg class="sidebar__chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-          </button>
-          <div class="sidebar__list">
-            <a class="sidebar__item" href="#/workspace"><span class="sidebar__item-text">Session</span></a>
-          </div>
-        </div>
-        <div class="sidebar__section open">
-          <button class="sidebar__header" type="button">
-            <span>Library</span>
-            <svg class="sidebar__chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-          </button>
-          <div class="sidebar__list">
-            <a class="sidebar__item" href="#/library"><span class="sidebar__item-text">Files</span></a>
-            <a class="sidebar__item" href="#/sessions"><span class="sidebar__item-text">Sessions</span></a>
-          </div>
-        </div>
-        <div class="sidebar__section open">
-          <button class="sidebar__header" type="button">
-            <span>System</span>
-            <svg class="sidebar__chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-          </button>
-          <div class="sidebar__list">
-            <a class="sidebar__item" href="#/settings"><span class="sidebar__item-text">Settings</span></a>
-            <a class="sidebar__item" href="#/health"><span class="sidebar__item-text">Health</span></a>
-          </div>
-        </div>
-      </nav>
-
-      <!-- router outlet: views mount here -->
-      <main class="main" id="view-root"></main>
-    </div>
+    <!-- router outlet: views mount here -->
+    <main class="main" id="view-root"></main>
   </div>
 
   <script type="module" src="js/app.js"></script>

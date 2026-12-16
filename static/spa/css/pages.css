@@ -1,0 +1,394 @@
+/* sage spa shared page components. single source of truth for the primitives
+   (buttons, modals, upload zone) and the page-level pieces (session cards,
+   file table, settings fields, health card) used by library/sessions/settings/
+   health — and by the workspace's upload/attach modals. loaded globally from
+   index.html; view css files only add what is truly view-specific.
+   all motion draws from the tokens.css vocabulary: one easing, one scale. */
+
+/* ---- buttons ------------------------------------------------------------ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: var(--r);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+.btn_primary { background: var(--accent); color: var(--bg); }
+.btn_primary:hover { background: var(--accent-hover); }
+.btn_primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn_ghost { background: var(--overlay); color: var(--muted); }
+.btn_ghost:hover { background: var(--surface-warm); color: var(--fg); }
+.btn_danger { background: rgba(235, 111, 146, 0.1); color: var(--love); }
+.btn_danger:hover { background: rgba(235, 111, 146, 0.2); }
+.btn_danger:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn_small {
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.btn_small:hover { border-color: var(--accent); color: var(--fg); background: var(--overlay); }
+.btn_small.danger:hover { border-color: var(--love); color: var(--love); background: rgba(235, 111, 146, 0.08); }
+.btn_small:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* ---- page scaffolding ---------------------------------------------------- */
+.page {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-8) var(--space-5) var(--space-12);
+}
+.page_inner { width: 100%; max-width: 860px; display: flex; flex-direction: column; gap: var(--space-5); }
+.page_header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-2);
+}
+.page_title {
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+.empty_state {
+  text-align: center;
+  color: var(--meta);
+  font-size: 14px;
+  padding: var(--space-10) var(--space-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-lg);
+}
+.loading_note { color: var(--meta); font-size: 13px; animation: sage-pulse 1.6s var(--ease) infinite; }
+
+/* ---- modals (shared: upload, attach, new-session, excerpts) -------------- */
+.modal { position: fixed; inset: 0; z-index: 100; display: none; align-items: center; justify-content: center; }
+.modal.open { display: flex; }
+.modal_backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  animation: sage-fade var(--dur-fast) var(--ease) both;
+}
+.modal_dialog {
+  position: relative;
+  width: 90%;
+  max-width: 560px;
+  max-height: 86vh;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  padding: var(--space-5);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow-y: auto;
+  animation: sage-arrive var(--dur-base) var(--ease) both;
+}
+.modal_head { display: flex; align-items: center; justify-content: space-between; }
+.modal_title { font-family: var(--font-display); font-size: 20px; font-weight: 500; }
+.modal_actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+.modal_hint { font-size: 12px; color: var(--meta); line-height: 1.5; }
+.modal_error { font-size: 12px; color: var(--love); }
+.modal_fetch_row { display: flex; gap: var(--space-2); }
+/* close: reverse the entrance so dialogs leave the way they came. */
+.modal.closing .modal_dialog { animation: sage-arrive var(--dur-fast) var(--ease-in) reverse both; }
+.modal.closing .modal_backdrop { animation: sage-fade var(--dur-fast) var(--ease-in) reverse both; }
+
+/* modal form fields */
+.modal_field { display: flex; flex-direction: column; gap: 6px; }
+.modal_label { font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--meta); }
+.modal_input, .modal_select {
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  color: var(--fg);
+  font: inherit;
+  font-size: 14px;
+  padding: 9px 12px;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.modal_input:focus, .modal_select:focus { outline: none; border-color: var(--accent); }
+
+/* ---- upload zone ---------------------------------------------------------- */
+.upload_zone {
+  border: 2px dashed var(--border);
+  border-radius: var(--r);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.upload_zone:hover, .upload_zone.dragover { border-color: var(--accent); background: var(--accent-dim); }
+.upload_zone_title { font-size: 14px; font-weight: 500; margin-bottom: 4px; }
+.upload_zone_hint { font-size: 11px; color: var(--meta); font-family: var(--font-mono); }
+.upload_zone[aria-disabled='true'] { opacity: 0.5; pointer-events: none; }
+.upload_list { display: flex; flex-direction: column; gap: var(--space-2); max-height: 180px; overflow-y: auto; }
+.upload_item { display: flex; align-items: center; gap: var(--space-2); padding: 6px 10px; background: var(--overlay); border-radius: 6px; font-size: 13px; }
+.upload_item_name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload_item_size { font-family: var(--font-mono); font-size: 11px; color: var(--meta); flex-shrink: 0; }
+.upload_item_remove { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--meta); }
+.upload_item_remove:hover { background: var(--surface-warm); color: var(--fg); }
+
+/* ---- session cards -------------------------------------------------------- */
+.session_card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--space-4) var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.session_card:hover { border-color: var(--accent); background: var(--surface-raised); transform: translateY(-1px); }
+.session_card_head { display: flex; align-items: center; gap: var(--space-3); }
+.session_card_title { flex: 1; font-size: 15px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session_card_phase {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: var(--overlay);
+  color: var(--meta);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.session_card_phase[data-phase='teach'] { color: var(--accent); }
+.session_card_phase[data-phase='plan'] { color: var(--gold); }
+.session_card_phase[data-phase='probe'] { color: var(--gold); }
+.session_card_phase[data-phase='check'] { color: var(--rose); }
+.session_card_phase[data-phase='remediate'] { color: var(--rose); }
+.session_card_phase[data-phase='final_quiz'] { color: var(--love); }
+.session_card_phase[data-phase='complete'] { color: var(--foam); }
+.session_card_desc { font-size: 13px; color: var(--muted); }
+.session_card_meta { display: flex; gap: var(--space-4); font-size: 12px; color: var(--meta); flex-wrap: wrap; }
+.session_card_actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.session_checkbox { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+
+/* bulk toolbar: slides in when anything is selected. */
+.bulk_toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  flex-wrap: wrap;
+  animation: sage-arrive var(--dur-fast) var(--ease) both;
+}
+.bulk_toolbar label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.btn_bulk {
+  padding: 7px 14px;
+  border-radius: var(--r);
+  font-size: 13px;
+  border: 1px solid var(--love);
+  color: var(--love);
+  background: none;
+  transition: background var(--dur-fast) var(--ease);
+}
+.btn_bulk:hover { background: rgba(235, 111, 146, 0.1); }
+.btn_bulk:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ---- file table (library) -------------------------------------------------- */
+.file_table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.file_table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--meta);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+.file_table td { padding: var(--space-3); border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+.file_table tbody tr { transition: background var(--dur-fast) var(--ease); }
+.file_table tbody tr:hover { background: var(--surface); }
+.file_table tr.row_ready { cursor: pointer; }
+.file_name { font-weight: 500; }
+.file_meta { font-size: 11px; color: var(--meta); font-family: var(--font-mono); margin-top: 2px; }
+.file_size, .file_chunks { font-family: var(--font-mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.file_error { font-size: 12px; color: var(--love); margin-top: 2px; }
+.file_table .actions { display: flex; gap: 6px; justify-content: flex-end; }
+.file_table_wrap {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--space-2) var(--space-4);
+  overflow-x: auto;
+}
+
+.status_pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--overlay);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.status_pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--meta); flex-shrink: 0; }
+.status_pill.ready { color: var(--foam); }
+.status_pill.ready .dot { background: var(--foam); }
+.status_pill.pending { color: var(--gold); }
+.status_pill.pending .dot { background: var(--gold); animation: sage-pulse 1.6s var(--ease) infinite; }
+.status_pill.error { color: var(--love); }
+.status_pill.error .dot { background: var(--love); }
+
+/* ---- excerpts modal -------------------------------------------------------- */
+.excerpt_list { max-height: 56vh; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); }
+.excerpt_chunk { display: flex; flex-direction: column; gap: 4px; }
+.excerpt_location { font-family: var(--font-mono); font-size: 11px; color: var(--meta); letter-spacing: 0.04em; text-transform: uppercase; }
+.excerpt_text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  padding: var(--space-3);
+}
+.excerpt_context_label { font-size: 10px; font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--meta); }
+
+/* ---- settings --------------------------------------------------------------- */
+.settings_section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--space-5) var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.settings_section_title { font-family: var(--font-display); font-size: 18px; font-weight: 500; }
+.settings_section_desc { font-size: 13px; color: var(--muted); margin-top: calc(var(--space-2) * -1); }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field_label { font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--meta); }
+.field_select, .field_textarea, .field_input {
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  color: var(--fg);
+  font: inherit;
+  font-size: 14px;
+  padding: 9px 12px;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.field_select:focus, .field_textarea:focus, .field_input:focus { outline: none; border-color: var(--accent); }
+.field_textarea { resize: vertical; min-height: 84px; }
+.field_help { font-size: 12px; color: var(--meta); line-height: 1.5; }
+.settings_row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.settings_status { font-size: 12px; color: var(--meta); font-family: var(--font-mono); }
+
+/* ---- health ------------------------------------------------------------------ */
+.health_card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--space-5) var(--space-6);
+  display: flex;
+  flex-direction: column;
+}
+.health_overall {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--border-soft);
+  margin-bottom: var(--space-2);
+}
+.health_icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  font-size: 17px;
+  flex-shrink: 0;
+  background: var(--overlay);
+  color: var(--meta);
+}
+.health_icon.ok { background: rgba(156, 207, 216, 0.12); color: var(--foam); }
+.health_icon.warn { background: rgba(246, 193, 119, 0.12); color: var(--gold); }
+.health_icon.error { background: rgba(235, 111, 146, 0.12); color: var(--love); }
+.health_overall_text { flex: 1; }
+.health_overall_title { font-family: var(--font-display); font-size: 17px; font-weight: 500; }
+.status_badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--overlay);
+  color: var(--muted);
+}
+.status_badge.ok { color: var(--foam); background: rgba(156, 207, 216, 0.1); }
+.status_badge.warn { color: var(--gold); background: rgba(246, 193, 119, 0.1); }
+.status_badge.error { color: var(--love); background: rgba(235, 111, 146, 0.1); }
+.health_row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 14px;
+}
+.health_row:last-child { border-bottom: none; }
+.health_label { display: flex; align-items: center; gap: var(--space-2); color: var(--fg-2); }
+.health_dot { width: 7px; height: 7px; border-radius: 50%; background: var(--meta); flex-shrink: 0; }
+.health_dot.ok { background: var(--foam); }
+.health_dot.warn { background: var(--gold); }
+.health_dot.error { background: var(--love); }
+.health_value { font-family: var(--font-mono); font-size: 13px; color: var(--muted); }
+.health_value.ok { color: var(--foam); }
+.health_value.warn { color: var(--gold); }
+.health_value.error { color: var(--love); }
+.health_caption { font-family: var(--font-mono); font-size: 11px; color: var(--meta); }
+.dependency_error {
+  font-size: 13px;
+  color: var(--fg-2);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--gold);
+  border-radius: 6px;
+  padding: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+}
+
+/* ---- narrow screens ------------------------------------------------------------ */
+@media (max-width: 720px) {
+  .page { padding: var(--space-5) var(--space-4) var(--space-10); }
+  .file_table .file_meta { display: none; }
+  .file_table th:nth-child(3), .file_table td:nth-child(3) { display: none; }
+  .page_header { flex-wrap: wrap; }
+}

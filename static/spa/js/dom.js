@@ -78,6 +78,58 @@ export function renderSafe(text) {
   return sanitizeHtml(renderMd(text));
 }
 
+// relative time ("2h ago") for list metadata. shared by sessions + library.
+export function fmtAgo(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d)) return '';
+  const diff = Date.now() - d.getTime();
+  if (diff < 60000) return 'just now';
+  if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+  return `${Math.floor(diff / 86400000)}d ago`;
+}
+
+// human byte size for file listings.
+export function fmtBytes(b) {
+  if (b == null) return '—';
+  if (b < 1024) return `${b} B`;
+  if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / 1048576).toFixed(1)} MB`;
+}
+
+// phase labels shared by session cards and workspace sidebar.
+export const PHASE_LABELS = {
+  setup: 'Getting started',
+  probe: 'Diagnostic',
+  plan: 'Planning',
+  teach: 'Teaching',
+  check: 'Quick check',
+  remediate: 'Reviewing',
+  final_quiz: 'Final quiz',
+  complete: 'Complete',
+};
+
+// modal open/close with the shared enter/exit animation. close plays the
+// reverse of the entrance, then removes .open; reduced-motion collapses both
+// to instant via the css media query (and the timeout is a hidden-tab safety).
+export function openModal(modal) {
+  modal.classList.remove('closing');
+  modal.classList.add('open');
+  modal.setAttribute('aria-hidden', 'false');
+}
+export function closeModal(modal) {
+  if (!modal.classList.contains('open') || modal.classList.contains('closing')) return;
+  modal.classList.add('closing');
+  modal.setAttribute('aria-hidden', 'true');
+  const done = () => {
+    modal.classList.remove('open', 'closing');
+    modal.removeEventListener('animationend', done);
+  };
+  modal.addEventListener('animationend', done, { once: true });
+  setTimeout(done, 240);
+}
+
 // create an element with tag, props, and children in one call.
 export function el(tag, props = {}, children = []) {
   const node = document.createElement(tag);
