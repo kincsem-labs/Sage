@@ -7,13 +7,10 @@ from app.models import TeachActionDraft
 
 _ACTION_IDS = list(get_args(TeachActionDraft.model_fields["id"].annotation))
 
-_KINDS = ("quiz", "todo", "latex", "figure")
+_KINDS = ("figure",)
 
 _SCHEMA_HINTS = {
     "chat": '{"content":"..."}',
-    "todo": '{"title":"...","items":[{"text":"...","done":false}]}',
-    "quiz": '{"questions":[{"question":"...","options":["...","..."],"correct_index":0,"explanation":"...","topic":"...","difficulty":3}]}',
-    "latex": '{"title":"...","latex":"\\\\documentclass{article}..."}',
     "figure": '{"title":"...","html":"<figure>...</figure>"}',
 }
 
@@ -38,7 +35,6 @@ _STATUS_PROP = {
     }
 }
 _TOPIC = {"topic": _STR}
-_QUIZ_PROPS = {"topic": _STR, "count": {"type": "integer", "minimum": 1, "maximum": 10}}
 _ACTION_ITEM = {
     "id": {"type": "string", "enum": _ACTION_IDS},
     "label": {"type": "string", "maxLength": 60},
@@ -77,9 +73,6 @@ def _fn(name: str, description: str, properties: dict, required: list[str]) -> d
 
 TOOL_SCHEMAS = [
     _fn("web_search", "Search the web.", {"query": _STR}, ["query"]),
-    _fn("generate_quiz", "Generate a quiz.", dict(_QUIZ_PROPS), ["topic"]),
-    _fn("generate_todo", "Generate a study checklist.", dict(_TOPIC), ["topic"]),
-    _fn("generate_latex", "Generate a LaTeX document.", dict(_TOPIC), ["topic"]),
     _fn(
         "generate_figure",
         "Draw ONE teaching figure as an HTML fragment with inline SVG "
@@ -166,9 +159,6 @@ def available_tools(settings, mode: str | None = None, lightweight: bool = False
         fn = tool["function"]
         short_desc = {
             "web_search": "Search the web.",
-            "generate_quiz": "Generate a quiz about a topic.",
-            "generate_todo": "Generate a study checklist for a topic.",
-            "generate_latex": "Generate a LaTeX document on a topic.",
             "generate_figure": (
                 "Draw one teaching figure (diagram with inline SVG) when a "
                 "visual explains the current concept better than prose."
