@@ -137,6 +137,51 @@ def test_regrade_correct_from_remediate_advances(conn, settings, fake_llm):
     assert result["session"]["current_node_id"] == k2["id"]
 
 
+def test_generate_check_grounds_retrieval_on_current_node(conn, settings, fake_llm, monkeypatch):
+    session = _create_session(conn, settings)
+    fake_llm.complete_json_responses = [
+        json.dumps(
+            {
+                "nodes": [
+                    {"node_key": "k1", "title": "Basics", "depends_on": []},
+                    {"node_key": "k2", "title": "Advanced", "depends_on": ["k1"]},
+                ]
+            }
+        )
+    ]
+    asyncio.run(PlansService(conn, settings).generate_plan(session.id, fake_llm))
+    PlansService(conn, settings).approve(session.id)
+    seen_queries: list[str] = []
+    original_select = SessionService._select_chunks
+
+    def spy_select(self, sess, user_text):
+        seen_queries.append(user_text)
+        return original_select(self, sess, user_text)
+
+    monkeypatch.setattr(SessionService, "_select_chunks", spy_select)
+    fake_llm.complete_json_responses = [
+        json.dumps(
+            [
+                {
+                    "question": "Check Q?",
+                    "options": ["x", "y"],
+                    "correct_index": 0,
+                    "explanation": "e",
+                    "topic": None,
+                    "difficulty": 3,
+                }
+            ]
+        )
+    ]
+    asyncio.run(
+        LearningService(conn, settings).generate_check(session.id, fake_llm)
+    )
+    # the check's retrieval query must name the node just taught, not just
+    # "check question", so it cannot reach ahead into later plan nodes
+    assert seen_queries, "generate_check never selected chunks"
+    assert "Basics" in seen_queries[0]
+
+
 def test_answer_skipped_question_rejected(conn, settings, fake_llm):
     session, question = _planned_checked_session(conn, settings, fake_llm)
     TeachService(conn, settings).skip_quiz(session.id, question["id"])

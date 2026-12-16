@@ -68,12 +68,19 @@ def test_delete_session_204_and_cascades(client, conn):
         "VALUES ('q1', ?, 'probe', 'Q?', '[]', 0, 'pending', '2026-01-01T00:00:00Z')",
         (session["id"],),
     )
+    # mastery_topics has no FK cascade, so delete() must purge it explicitly
+    conn.execute(
+        "INSERT INTO mastery_topics (session_id, topic, label, confidence) "
+        "VALUES (?, 'control flow', 'steady', 0.6)",
+        (session["id"],),
+    )
     conn.commit()
     response = client.delete(f"/api/sessions/{session['id']}")
     assert response.status_code == 204
     assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM quiz_questions").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM mastery_topics").fetchone()[0] == 0
     assert client.get(f"/api/sessions/{session['id']}").status_code == 404
 
 
