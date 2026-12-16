@@ -308,7 +308,13 @@ async def request_questions(
     system = make_system_prompt(session, mode, mastery_summary, lightweight=lightweight)
     user = (
         f"Write {count} multiple-choice questions relevant to the learner goal "
-        "and the source excerpts. Vary difficulty. Return ONLY a JSON array of "
+        "and the source excerpts. Vary difficulty. Each question must test "
+        "content: what happens, why, or which case applies. Never write yes/no, "
+        "true/false, or \"is this correct?\" templates, and never use a "
+        "vocabulary-recall stem whose options are just yes/no. Write distractors "
+        "as plausible near-misses, not throwaway values. Every question must be "
+        "answerable from the focus topic alone; never reach ahead into material "
+        "that has not been taught yet. Return ONLY a JSON array of "
         "question objects, each with: question (string), options (array of 2-6 "
         "strings), correct_index (integer index into options), explanation "
         "(string), topic (string), difficulty (integer 1-5). Do not include an "
@@ -316,7 +322,10 @@ async def request_questions(
         f"{_context_block(chunks)}"
     )
     if focus:
-        user += f"\n\nFocus on: {focus}"
+        user += (
+            f"\n\nFocus on: {focus}. Every question must target this focus "
+            "topic only."
+        )
     if avoid:
         user += (
             "\n\nDo NOT repeat or closely rephrase any of these questions that "

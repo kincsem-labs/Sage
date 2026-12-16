@@ -143,6 +143,10 @@ class SessionService(TurnMixin):
     def delete(self, session_id: str) -> None:
         self.get(session_id)
         self.conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        # mastery_topics has no foreign key, so the cascade never reaches it
+        self.conn.execute(
+            "DELETE FROM mastery_topics WHERE session_id = ?", (session_id,)
+        )
         self.conn.commit()
 
     def set_phase(self, session_id: str, phase: str) -> None:

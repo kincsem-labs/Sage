@@ -211,6 +211,23 @@ def test_request_questions_keeps_valid_questions():
     assert questions[0].question == "What is water?"
 
 
+def test_request_questions_prompt_bans_yesno_templates():
+    llm = FakeLLM()
+    llm.complete_json_responses = [json.dumps(_good_questions())]
+    asyncio.run(
+        request_questions(
+            llm, session=_session(), chunks=[], mastery_summary="", mode="grounded",
+            focus="binary search",
+        )
+    )
+    prompt = llm.calls[0]["messages"][-1]["content"]
+    lowered = prompt.lower()
+    assert "yes/no" in lowered
+    assert "true/false" in lowered
+    assert "is this correct" in lowered
+    assert "target this focus topic only" in prompt
+
+
 def test_request_questions_nothing_returns_empty():
     llm = FakeLLM()
     llm.complete_json_responses = ["junk", "junk"]

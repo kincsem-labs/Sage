@@ -4,11 +4,17 @@ import asyncio
 
 
 
-def _make_app():
+def _make_app(tmp_path):
     from app.config import Settings
     from app.main import create_app
 
-    settings = Settings(api_key="test-key", api_url="http://127.0.0.1:9/v1", _env_file=None)
+    # data_dir must stay on tmp_path: the default points at the real ~/.local/share/sage
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        api_key="test-key",
+        api_url="http://127.0.0.1:9/v1",
+        _env_file=None,
+    )
     return create_app(settings)
 
 
@@ -23,9 +29,9 @@ class _FakeWebSocketProtocol:
         self.sent.append(message)
 
 
-def test_websocket_to_static_does_not_crash():
+def test_websocket_to_static_does_not_crash(tmp_path):
     async def run():
-        app = _make_app()
+        app = _make_app(tmp_path)
         proto = _FakeWebSocketProtocol()
         scope = {
             "type": "websocket",
@@ -49,9 +55,9 @@ def test_websocket_to_static_does_not_crash():
     asyncio.run(run())
 
 
-def test_http_to_static_still_serves():
+def test_http_to_static_still_serves(tmp_path):
     async def run():
-        app = _make_app()
+        app = _make_app(tmp_path)
         send_messages = []
 
         async def receive():
