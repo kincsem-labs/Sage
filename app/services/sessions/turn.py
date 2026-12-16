@@ -50,6 +50,15 @@ FINAL_QUIZ_PASS_FRACTION = 0.7
 # prefix line so the model still knows prior history exists.
 CONVERSATION_ARC_MAX_MESSAGES = 150
 
+# Non-blank message predicate that ALSO strips tabs/newlines: SQLite's TRIM()
+# without a charset argument strips ONLY spaces, so a tab-only or newline-only
+# message slipped past the blank filter and rendered a near-empty line in the
+# conversation-arc digest. Two-arg TRIM(x, charset) removes exactly those
+# leading/trailing characters; interior spacing and real content are untouched.
+_NONBLANK_CONTENT_SQL = (
+    "TRIM(COALESCE(content,''), char(9)||char(10)||char(13)||' ') != ''"
+)
+
 _MAX_TOOL_ITERATIONS = 6
 
 # F7 wall-clock bound on a single turn. _MAX_TOOL_ITERATIONS caps HOW MANY
@@ -258,7 +267,8 @@ class TurnMixin:
                 # check/fill-in questions when grading short answers like "error".
                 last_assistant_row = self.conn.execute(
                     "SELECT content FROM messages WHERE session_id = ? "
-                    "AND role = 'assistant' AND partial = 0 AND TRIM(COALESCE(content,'')) != '' "
+                    "AND role = 'assistant' AND partial = 0 AND "
+                    + _NONBLANK_CONTENT_SQL + " "
                     "ORDER BY created_at DESC LIMIT 1",
                     (session_id,),
                 ).fetchone()
@@ -288,14 +298,14 @@ class TurnMixin:
                 # unchanged from the unbounded version.
                 arc_total_row = self.conn.execute(
                     "SELECT COUNT(*) AS n FROM messages "
-                    "WHERE session_id = ? AND partial = 0 "
-                    "AND TRIM(COALESCE(content,'')) != ''",
+                    "WHERE session_id = ? AND partial = 0 AND "
+                    + _NONBLANK_CONTENT_SQL,
                     (session_id,),
                 ).fetchone()
                 arc_rows = self.conn.execute(
                     "SELECT role, content FROM messages "
-                    "WHERE session_id = ? AND partial = 0 "
-                    "AND TRIM(COALESCE(content,'')) != '' "
+                    "WHERE session_id = ? AND partial = 0 AND "
+                    + _NONBLANK_CONTENT_SQL + " "
                     "ORDER BY created_at DESC, rowid DESC LIMIT ?",
                     (session_id, CONVERSATION_ARC_MAX_MESSAGES),
                 ).fetchall()

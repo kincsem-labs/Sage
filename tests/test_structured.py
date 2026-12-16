@@ -98,6 +98,33 @@ def test_validate_questions_ok():
     assert questions[0].correct_index == 1
 
 
+def test_validate_questions_non_str_topic_coerced_not_batch_sink():
+    # A sloppy payload with topic=42 used to raise an UNCAUGHT pydantic
+    # ValidationError out of _valid_question, sinking the whole batch even
+    # though the other items were usable. Non-str topics must be coerced to
+    # None so the rest of the batch survives validation.
+    raw = [
+        {
+            "question": "What is water?",
+            "options": ["H2O", "CO2"],
+            "correct_index": 0,
+            "topic": 42,
+        },
+        {
+            "question": "What is light?",
+            "options": ["photon", "wave"],
+            "correct_index": 0,
+            "topic": "physics",
+        },
+    ]
+    questions = validate_questions(raw)
+    assert questions is not None, "non-str topic must not sink the batch"
+    assert len(questions) == 2
+    by_q = {q.question: q for q in questions}
+    assert by_q["What is water?"].topic is None
+    assert by_q["What is light?"].topic == "physics"
+
+
 
 
 
