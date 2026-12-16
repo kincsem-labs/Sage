@@ -17,6 +17,10 @@ flowchart LR
     L -.->|wrong password| X[401 · try again]
 ```
 
+- Every response carries `X-Content-Type-Options: nosniff`, so a file served
+  inline can never be reinterpreted as a different content type by the browser.
+- Uploaded files keep the mime derived from their extension; a client-supplied
+  `Content-Type` is ignored, so a `.txt` can't be served as `text/html`.
 - The API key stays server-side, never sent to the browser.
 - SearXNG, when configured, is queried server-side only.
 - The watch API reads only folders inside the configured `SAGE_WATCH_DIRS` bases.

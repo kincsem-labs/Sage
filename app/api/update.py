@@ -32,13 +32,21 @@ def _pull(root: Path) -> tuple[str, str]:
         capture_output=True,
         text=True,
     ).stdout.strip()
-    subprocess.run(
-        ["git", "-C", str(root), "fetch", "origin", "main"],
+    # update to whatever branch this checkout tracks; it was hardcoded to
+    # origin/main, which would clobber an experimental deploy with main.
+    branch = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD"],
         capture_output=True,
         text=True,
-    )
+    ).stdout.strip()
+    detached = not branch or branch == "HEAD"
+    fetch = ["git", "-C", str(root), "fetch", "origin"]
+    if not detached:
+        fetch.append(branch)
+    subprocess.run(fetch, capture_output=True, text=True)
+    target = "origin/HEAD" if detached else f"origin/{branch}"
     subprocess.run(
-        ["git", "-C", str(root), "reset", "--hard", "origin/main"],
+        ["git", "-C", str(root), "reset", "--hard", target],
         capture_output=True,
         text=True,
     )

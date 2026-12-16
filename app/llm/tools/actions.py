@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from app.errors import ModelOutputError
 from app.llm.messages import make_system_prompt
 from app.llm.structured_outputs import parse_exact_json, validate_output
-from app.llm.tools.schemas import _SCHEMA_HINTS, _WEB_BLOCKED_TOKENS
+from app.llm.tools.schemas import _KINDS, _SCHEMA_HINTS, _WEB_BLOCKED_TOKENS
 
 _KNOWN_ERROR_CODES = frozenset(
     """empty_text empty_output duplicate_options correct_index_out_of_range quiz_count
@@ -85,6 +85,10 @@ async def _run_web_search(arguments: dict, ctx) -> dict:
 
 
 async def _run_generate(kind: str, arguments: dict, ctx) -> dict:
+    # dispatch routes any generate_* name here; reject kinds the model
+    # hallucinated (e.g. generate_mermaid) instead of generating them
+    if kind not in _KINDS:
+        return {"error": "unsupported_output_kind"}
     goal_topic = str(ctx.session_dict.get("goal") or "the session goal")
     topic = str(arguments.get("topic") or "").strip()
     if not topic:

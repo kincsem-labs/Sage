@@ -101,9 +101,10 @@ class FileService:
         (self.uploads_dir / storage_name).write_bytes(content)
 
         now = utc_now()
-        mime_type = content_type or _MIME_BY_EXT.get(
-            extension, "application/octet-stream"
-        )
+        # never trust the client-supplied content type: it is decoupled from the
+        # extension allowlist, so a .txt uploaded as text/html would be served
+        # inline and execute on the app origin. always derive from the extension.
+        mime_type = _MIME_BY_EXT.get(extension, "application/octet-stream")
         self.conn.execute(
             """
             INSERT INTO files (id, display_name, storage_name, mime_type, size_bytes,

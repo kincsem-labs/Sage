@@ -432,8 +432,13 @@ class TurnMixin:
                                 tool_event["questions"] = result.get("questions", [])
                             if name == "start_review":
                                 tool_event["review_cards"] = result.get("cards", [])
-                            if name == "build_plan" and result.get("plan_diagram"):
-                                tool_event["plan_diagram"] = result["plan_diagram"]
+                            if name == "build_plan":
+                                # forward the nodes so the ui refreshes the
+                                # sidebar plan in place; without them the
+                                # client fell back to a full mid-stream reload
+                                tool_event["nodes"] = result.get("nodes", [])
+                                if result.get("plan_diagram"):
+                                    tool_event["plan_diagram"] = result["plan_diagram"]
                             if name == "grade_answer" and not result.get("error"):
                                 # the live cards color themselves from this payload
                                 tool_event["grade"] = {
@@ -592,15 +597,13 @@ class TurnMixin:
                 yield _error_event(exc)
             except ProviderError as exc:
                 yield _error_event(exc)
-            except Exception as exc:  # noqa: BLE001 - never crash the SSE stream
+            except Exception:  # noqa: BLE001 - never crash the SSE stream
+                # mask internals from the client; the traceback is in the log
                 logging.getLogger(__name__).exception(
                     "turn pipeline failed for session %s", session_id
                 )
                 yield _error_event(
-                    ProviderError(
-                        "upstream",
-                        f"Unexpected error during generation: {type(exc).__name__}: {exc}",
-                    )
+                    ProviderError("upstream", "Unexpected error during generation.")
                 )
             finally:
                 self.persist_partial_content(session_id, client_msg_id, "".join(buffer))
