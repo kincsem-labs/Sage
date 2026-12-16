@@ -17,7 +17,7 @@ from app.errors import register_exception_handlers
 from app.llm.client import reset_llm_client
 from app.logging_setup import setup_logging
 from app.api.auth import router as auth_router
-from app.security import AuthMiddleware, SecurityHeadersMiddleware
+from app.security import AuthMiddleware, SecurityHeadersMiddleware, enforce_auth_policy
 from app.services.watcher import watcher_loop
 
 logger = logging.getLogger("app")
@@ -37,6 +37,11 @@ class _WebsocketSafeStatic(StaticFiles):
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    # Fail closed: an empty password used to disable the auth gate entirely,
+    # exposing every route (including /api/update) on whatever bind address
+    # the deploy picks. Refuse to boot without a password unless the operator
+    # explicitly opted into no-auth mode for development.
+    enforce_auth_policy(settings.sage_password, allow_no_auth=settings.sage_allow_no_auth)
     setup_logging(settings.api_key, data_dir=settings.data_dir)
     reset_llm_client()
 
