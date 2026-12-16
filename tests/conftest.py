@@ -4,8 +4,13 @@ import json
 import os
 import sqlite3
 
-# tests must never inherit the local .env password; force the gate off
+# tests must never inherit the local .env password; force the gate off.
+# boot now fails closed on an empty password, so the test suite opts into
+# no-auth mode explicitly (same dev-only escape hatch production exposes):
+# any Settings construction here picks it up, and individual test files may
+# still override with model_copy({"sage_password": ...}) for gated scenarios.
 os.environ["SAGE_PASSWORD"] = ""
+os.environ["SAGE_ALLOW_NO_AUTH"] = "true"
 
 import pytest
 from fastapi.testclient import TestClient

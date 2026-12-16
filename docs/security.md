@@ -3,11 +3,15 @@ title: Security
 ---
 # Security
 
-**Trusted network only.** By default Sage has no authentication; anyone who can
-reach the port can use it. Set `SAGE_PASSWORD` (in `.env` or the container
-environment) to require a simple password before the app opens: the web UI and
-API are gated behind a login screen until the password matches. See
-[[environment|Environment]] and [[setup|Setup]].
+**Fail closed on auth.** Sage refuses to boot when `SAGE_PASSWORD` is empty or
+unset: startup raises an error telling you to set one, instead of silently
+serving the full API (including `/api/update`) unauthenticated on whatever
+bind address the deploy picked. There is exactly one opt-out, for development
+machines that are not reachable from a network: setting `SAGE_ALLOW_NO_AUTH=true`
+starts the app with no gate and logs a loud warning at boot. Never enable it on
+a host others can reach. With a real password set, the web UI and API are gated
+behind a login screen until the password matches. See [[environment|Environment]]
+and [[setup|Setup]].
 
 ```mermaid
 flowchart LR

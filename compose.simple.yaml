@@ -1,6 +1,11 @@
 # Sage. self-bootstrapping single-service compose (drop into CasaOS / ZimaOS).
 # Pulls the latest code from GitHub, installs deps, and serves the tutor UI.
 # Serves on port 8000 (host) -> 8000 (container). Data persists in ./data.
+#
+# REQUIRED: copy .env.example to .env next to this file and set a real
+# SAGE_PASSWORD. Interpolation below reads it from your shell env or that
+# .env file and stops with an error if it is missing - Sage refuses to boot
+# without authentication. Never commit the password anywhere.
 name: sage
 services:
   sage:
@@ -17,6 +22,7 @@ services:
       HOST: 0.0.0.0
       PORT: "8000"
       DATA_DIR: /data
+      SAGE_PASSWORD: ${SAGE_PASSWORD:?SAGE_PASSWORD is required - copy .env.example to .env next to compose.simple.yaml and set a password; Sage will not boot without authentication}
     volumes:
       - type: bind
         source: ./data
