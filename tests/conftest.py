@@ -60,6 +60,18 @@ def conn(settings) -> sqlite3.Connection:
     connection.close()
 
 
+@pytest.fixture(autouse=True)
+def _reset_process_caches():
+    from app.services.embed_retrieval import reset_embed_fallbacks
+    from app.services.retrieval import reset_retrieval_caches
+
+    reset_retrieval_caches()
+    reset_embed_fallbacks()
+    yield
+    reset_retrieval_caches()
+    reset_embed_fallbacks()
+
+
 @pytest.fixture
 def fake_llm() -> FakeLLM:
     return FakeLLM()

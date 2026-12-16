@@ -80,16 +80,58 @@ class SessionService(TurnMixin):
         ).fetchall()
         return [self._to_session(dict(r)) for r in rows]
 
-    def load_full(self, session_id: str) -> dict[str, Any]:
+    def load_full(
+        self,
+        session_id: str,
+        *,
+        limit: int | None = None,
+        since: str | None = None,
+    ) -> dict[str, Any]:
+        """Full session payload, optionally bounded for reconnect-friendly loads.
+
+        Defaults reproduce the historical unbounded payload exactly. ``limit``
+        returns at most that many of the most recent visible messages;
+        ``since`` is a message id cursor — only messages strictly after it
+        (chronologically) are returned, which lets the UI pull deltas instead
+        of refetching history. ``messages_total`` reports the visible count
+        before bounding so callers can detect truncation.
+        """
         session = self.get(session_id)
 
-        messages = rows_to_dicts(
-            self.conn.execute(
-                "SELECT * FROM messages WHERE session_id = ? "
-                "AND (partial = 0 OR content != '') ORDER BY created_at",
-                (session_id,),
+        base_where = "session_id = ? AND (partial = 0 OR content != '')"
+        total_row = self.conn.execute(
+            f"SELECT COUNT(*) AS n FROM messages WHERE {base_where}", (session_id,)
+        ).fetchone()
+        messages_total = total_row["n"] if total_row else 0
+
+        where = base_where
+        params: list[Any] = [session_id]
+        if since is not None:
+            anchor = self.conn.execute(
+                "SELECT created_at, rowid FROM messages WHERE id = ? AND session_id = ?",
+                (since, session_id),
+            ).fetchone()
+            if anchor is None:
+                raise NotFoundError("message", since)
+            where += " AND (created_at > ? OR (created_at = ? AND rowid > ?))"
+            params.extend(
+                (anchor["created_at"], anchor["created_at"], anchor["rowid"])
             )
-        )
+        if limit is not None:
+            rows = self.conn.execute(
+                f"SELECT * FROM messages WHERE {where} "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (*params, limit),
+            ).fetchall()
+            messages = [dict(row) for row in reversed(rows)]
+        else:
+            messages = rows_to_dicts(
+                self.conn.execute(
+                    f"SELECT * FROM messages WHERE {where} "
+                    "ORDER BY created_at, rowid",
+                    params,
+                )
+            )
         plan = [
             plan_node_dict(row)
             for row in rows_to_dicts(
@@ -123,19 +165,18 @@ class SessionService(TurnMixin):
             )
             or {}
         )
-        selected_files = []
-        for file_id in session.file_ids:
-            try:
-                record = self.files.get(file_id)
-                selected_files.append(record.model_dump())
-            except NotFoundError:
-                selected_files.append(
-                    {"id": file_id, "status": "missing", "display_name": "(deleted)"}
-                )
+        records_by_id = self.files.get_many(session.file_ids)
+        selected_files = [
+            records_by_id[file_id].model_dump()
+            if file_id in records_by_id
+            else {"id": file_id, "status": "missing", "display_name": "(deleted)"}
+            for file_id in session.file_ids
+        ]
 
         return {
             "session": session.model_dump(),
             "messages": [self._message_dict(m) for m in messages],
+            "messages_total": messages_total,
             "plan": plan,
             "quiz": quiz,
             "mastery": mastery,

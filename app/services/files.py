@@ -281,6 +281,21 @@ class FileService:
             raise NotFoundError("file", file_id)
         return self._to_record(record)
 
+    def get_many(self, file_ids: list[str]) -> dict[str, FileRecord]:
+        """Batched ``get`` for many ids in one IN(...) query.
+
+        Missing ids are simply absent from the result (no NotFoundError),
+        so callers render their own placeholder for deleted files.
+        """
+        unique_ids = list(dict.fromkeys(file_ids))
+        if not unique_ids:
+            return {}
+        placeholders = ",".join("?" * len(unique_ids))
+        rows = self.conn.execute(
+            f"SELECT * FROM files WHERE id IN ({placeholders})", unique_ids
+        ).fetchall()
+        return {r["id"]: self._to_record(row_to_dict(r)) for r in rows}
+
     def get_content(self, file_id: str) -> dict:
         """The extracted (chunked) text of an ingested file, in chunk order.
 

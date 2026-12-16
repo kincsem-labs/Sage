@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.api.deps import handle_value_error
@@ -16,6 +16,8 @@ from app.services.files import FileService
 router = APIRouter()
 
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
+EXCERPTS_PAGE_SIZE = 500
+EXCERPTS_MAX_LIMIT = 5000
 
 
 async def _read_capped(upload: UploadFile, limit_bytes: int) -> bytes:
@@ -117,27 +119,34 @@ async def download_file(
 async def get_excerpts(
     file_id: str,
     chunk: str | None = None,
+    limit: int = Query(default=EXCERPTS_PAGE_SIZE, ge=1, le=EXCERPTS_MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
     conn: sqlite3.Connection = Depends(get_conn),
 ) -> dict:
     if chunk is None:
-        # no chunk id given: list every chunk of the file in order so the
-        # home viewer can page through the whole document
+        # no chunk id given: paged listing of the file's chunks in order.
+        # Server-bounded (default EXCERPTS_PAGE_SIZE, hard-capped at
+        # EXCERPTS_MAX_LIMIT): the endpoint used to serialize every chunk of
+        # every file in one response. `total` lets clients walk pages.
+        file_row = conn.execute(
+            "SELECT id FROM files WHERE id = ?", (file_id,)
+        ).fetchone()
+        if file_row is None:
+            raise NotFoundError("file", file_id)
+        total_row = conn.execute(
+            "SELECT COUNT(*) AS n FROM chunks WHERE file_id = ?", (file_id,)
+        ).fetchone()
+        total = total_row["n"] if total_row else 0
         rows = conn.execute(
             """
             SELECT c.*, f.display_name AS file_name
             FROM chunks c JOIN files f ON f.id = c.file_id
             WHERE c.file_id = ?
             ORDER BY c.chunk_index
+            LIMIT ? OFFSET ?
             """,
-            (file_id,),
+            (file_id, limit, offset),
         ).fetchall()
-        if not rows:
-            file_row = conn.execute(
-                "SELECT id FROM files WHERE id = ?", (file_id,)
-            ).fetchone()
-            if file_row is None:
-                raise NotFoundError("file", file_id)
-            return {"excerpts": [], "file_id": file_id}
         chunks = [dict(row) for row in rows]
         return {
             "file_id": file_id,
@@ -150,6 +159,9 @@ async def get_excerpts(
                 }
                 for chunk in chunks
             ],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
         }
     row = conn.execute(
         """
