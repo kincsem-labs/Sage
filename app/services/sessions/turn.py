@@ -41,6 +41,13 @@ HIDDEN_CONTINUE_PROMPT = "[continue-lesson]"
 # remediate and the verdict is not success. simple majority is not mastery.
 FINAL_QUIZ_PASS_FRACTION = 0.7
 
+# Bound on the conversation-arc digest (PERF-03): the full-history reload grew
+# linearly per turn, so prompt cost was quadratic over a long session and
+# eventually overflowed context. Only the most recent N complete messages are
+# rendered; older history collapses into one "(K earlier messages omitted)"
+# prefix line so the model still knows prior history exists.
+CONVERSATION_ARC_MAX_MESSAGES = 150
+
 _MAX_TOOL_ITERATIONS = 6
 
 
@@ -230,16 +237,38 @@ class TurnMixin:
                     "ORDER BY created_at LIMIT 10",
                     (session_id,),
                 ).fetchall()
-                # Conversation arc: compact digest of the full session so the model
+                # Conversation arc: compact digest of the session so the model
                 # always knows the story so far, even beyond the history window.
+                # Bounded at the SQL layer (PERF-03): previously EVERY turn
+                # fetched ALL session messages, making prompt cost grow
+                # linearly per turn (quadratic cumulatively) and eventually
+                # overflow context. Now only the most recent
+                # CONVERSATION_ARC_MAX_MESSAGES complete messages are fetched
+                # (newest-first via the session index, then reversed here), and
+                # one cheap COUNT collapses the rest into a single prefix line.
+                # For sessions shorter than the bound the arc bytes are
+                # unchanged from the unbounded version.
+                arc_total_row = self.conn.execute(
+                    "SELECT COUNT(*) AS n FROM messages "
+                    "WHERE session_id = ? AND partial = 0 "
+                    "AND TRIM(COALESCE(content,'')) != ''",
+                    (session_id,),
+                ).fetchone()
                 arc_rows = self.conn.execute(
                     "SELECT role, content FROM messages "
-                    "WHERE session_id = ? AND partial = 0 AND TRIM(COALESCE(content,'')) != '' "
-                    "ORDER BY created_at",
-                    (session_id,),
+                    "WHERE session_id = ? AND partial = 0 "
+                    "AND TRIM(COALESCE(content,'')) != '' "
+                    "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                    (session_id, CONVERSATION_ARC_MAX_MESSAGES),
                 ).fetchall()
                 arc_lines = []
-                for row in arc_rows:
+                arc_omitted = max(int(arc_total_row["n"]) - len(arc_rows), 0)
+                if arc_omitted:
+                    arc_lines.append(f"({arc_omitted} earlier messages omitted)")
+                # reverse the newest-first window back to chronological order;
+                # rowid breaks timestamp ties deterministically (insertion
+                # order), so equal-millisecond rows render oldest-first
+                for row in reversed(arc_rows):
                     role = "Learner" if row["role"] == "user" else "You"
                     content = (row["content"] or "").replace("\n", " ")
                     # first sentence-ish snippet per message keeps it compact
