@@ -158,7 +158,7 @@ def test_grade_card_accepts_latency(conn, settings):
 
 
 def test_latency_column_migrates_and_backfills(settings):
-    from app.db import init_db
+    from app.db import SCHEMA_VERSION, init_db
 
     init_db(settings.db_path)
     conn = sqlite3.connect(str(settings.db_path))
@@ -168,16 +168,21 @@ def test_latency_column_migrates_and_backfills(settings):
         "VALUES ('q-legacy', 's1', 'probe', 'Old Q?', '[\"a\"]', 0, 'answered', "
         "'2026-01-01T10:00:00.000Z', '2026-01-01T10:00:05.500Z')"
     )
+    # PERF-08: the legacy backfill is migration-scoped now -- it runs whenever
+    # the DB is not stamped at the current SCHEMA_VERSION, not on every boot.
+    # Simulate a database left behind by an older deploy: stale stamp.
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION - 1,))
     conn.commit()
     conn.close()
-    # Second pass runs the migration/backfill over existing rows.
+    # Stale stamp -> full sweep runs -> the backfill fills the legacy row.
     init_db(settings.db_path)
     conn = sqlite3.connect(str(settings.db_path))
     conn.row_factory = sqlite3.Row
     cols = {r[1] for r in conn.execute("PRAGMA table_info(quiz_questions)")}
     assert "latency_ms" in cols
     version = conn.execute("SELECT version FROM schema_version").fetchone()["version"]
-    assert version == 5
+    assert version == SCHEMA_VERSION
     row = conn.execute(
         "SELECT latency_ms FROM quiz_questions WHERE id = 'q-legacy'"
     ).fetchone()

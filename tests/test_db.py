@@ -191,7 +191,10 @@ def test_init_migrates_v1_db_to_v2(settings):
     try:
         version = conn.execute("SELECT version FROM schema_version").fetchone()[0]
         assert version == SCHEMA_VERSION
-        assert version == 5
+        # pinned: PERF-08 raised this 5 -> 6 so every pre-gate database takes
+        # exactly one full sweep (picking up deferred #40/#47 schema changes)
+        # before the boot fast path applies.
+        assert version == 6
         files_cols = {r["name"] for r in conn.execute("PRAGMA table_info(files)")}
         for name in ("paired_file_id", "subject", "source_path"):
             assert name in files_cols
