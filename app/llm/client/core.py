@@ -41,6 +41,9 @@ from app.llm.client.utils import (
     _parse_arguments,
 )
 
+logger = logging.getLogger("app")
+
+
 class SageOllamaClient(LLMClient):
     """Bread-identical Ollama client plus Sage SSE inflight bookkeeping."""
 

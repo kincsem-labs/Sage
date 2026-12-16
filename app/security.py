@@ -14,6 +14,27 @@ def token_for(password: str) -> str:
     return hmac.new(password.encode(), b"sage-auth", "sha256").hexdigest()
 
 
+class SecurityHeadersMiddleware:
+    """standalone-asgi: nosniff on every response; no security headers existed anywhere."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                headers = message.setdefault("headers", [])
+                if not any(name == b"x-content-type-options" for name, _ in headers):
+                    headers.append((b"x-content-type-options", b"nosniff"))
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 class AuthMiddleware:
     """standalone-asgi gate; drops requests to the login flow when authed."""
 

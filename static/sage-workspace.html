@@ -422,6 +422,10 @@ let artifacts = [];
 let artifactCounter = 0;
 let last_math_typeset = 0;
 let pending_probe_reply = null;
+// top-level: loadSession assigns this from the loaded session, and the
+// workspace IIFE reads it; declaring it inside the IIFE left the assignment
+// orphaned in a stray global and the button desynced after loading a session
+let current_grounding = 'grounded';
 
 function client_msg_id(){
   const web_crypto=globalThis.crypto;
@@ -439,6 +443,7 @@ function client_msg_id(){
 }
 
 function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
+function escAttr(s){return esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 
 const box = document.getElementById('messages');
 const chatEl = document.getElementById('chat');
@@ -1691,7 +1696,7 @@ function stripQuestionText(text, item, index) {
       const numPrefix = index != null && index >= 0 ? '(?:' + (index + 1) + '[.)]\\s*)?' : '';
       out = out.replace(new RegExp('(?:^|\\n)[ \\t]*' + numPrefix + esc(stem) + '\\s*(?:\\n|$)', 'g'), '\n');
     }
-    out = out.replace(/\\n{3,}/g, '\\n\\n').replace(/^\\s+|\\s+$/g, '');
+    out = out.replace(/\n{3,}/g, '\n\n').replace(/^\s+|\s+$/g, '');
     return out;
   } catch (_) { return text; }
 }
@@ -1732,7 +1737,8 @@ async function sendMessage() {
       document.getElementById('session-title').textContent = ' - ' + (sd.title || text.slice(0, 40));
       loadSessionsList();
     } catch (e) {
-      set_status('Could not create a session. Please try again.');
+      setComposerError('Could not create a session. Please try again.');
+      setTimeout(() => { clearComposerError(); }, 3000);
       input.value = text;
       return;
     }
@@ -1832,7 +1838,7 @@ async function sendMessage() {
             const el = document.getElementById('plan-nodes');
             if (el && Array.isArray(nodes)) {
               el.innerHTML = nodes.map(n => planRowHtml(n)).join('');
-            } else { loadSession(sessionId).catch(()=>{}); }
+            } else { refreshSessionUI().catch(()=>{}); }
           } else if (ev.artifact) {
             const a = ev.artifact;
             if (a.kind === 'quiz' && Array.isArray(a.questions)) {
@@ -2046,7 +2052,7 @@ function startReviewFromCards(cards) {
     const q = (c.question && c.question.question) ? c.question : { question: '(question unavailable)', options: ['I do not know'] };
     const opts = Array.isArray(q.options) ? q.options.slice() : [];
     if (!opts.some(o => /don'?t know/i.test(String(o)))) opts.push("I don't know");
-    return { question: q.question, options: opts, _card_id: c.card_id, _topic: c.topic };
+    return { question: q.question, options: opts, _card_id: c.card_id, _topic: c.topic, _correct_index: q.correct_index };
   });
   startReviewBatch(items, 'REVIEW');
 }
@@ -2165,7 +2171,7 @@ async function renderMasteryPanel() {
         : (retr != null ? `${retr}% retention` : `${pct}%`);
       row.innerHTML =
         `<div class="mastery-row__head">` +
-          `<span class="mastery-row__label" title="${esc(t.label)}">${esc(t.label)}</span>` +
+          `<span class="mastery-row__label" title="${escAttr(t.label)}">${esc(t.label)}</span>` +
           `<span class="mastery-row__meta">${meta}</span>` +
         `</div>` +
         `<div class="mastery-bar"><div class="mastery-bar__fill" style="width:${pct}%"></div></div>`;
@@ -2319,7 +2325,7 @@ stopBtn?.addEventListener('click', () => {
   streamCtrl.abort();
   if (sessionId) fetch(`${API}/sessions/${sessionId}/stop`, { method: 'POST' }).catch(() => {});
 });
-input?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
+input?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); } });
 input?.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 120) + 'px'; });
 
 async function loadSession(id) {
@@ -2572,7 +2578,9 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
       }
       toast_timer = setTimeout(hide_link_toast, 8000);
     }
-    let current_grounding = 'grounded';
+    // current_grounding is the top-level binding (declared near the other
+    // session state); no shadowing let here so loadSession and the toggle
+    // share one variable.
     async function set_grounding_mode(mode){
       if(!sessionId){
         setComposerError('Create a session first.');

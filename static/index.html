@@ -335,6 +335,9 @@ const input = document.getElementById('message-input');
 const sendBtn = document.getElementById('send-btn');
 const stopBtn = document.getElementById('stop-btn');
 const composerStatus = document.getElementById('composer-status');
+// top-level so the home-mode toggle and the session-create catch can reach it
+// (it used to live only inside the attach-fix IIFE and threw ReferenceError)
+function set_status(t){ if(composerStatus) composerStatus.textContent = t || ''; }
 
 const sidebar=document.getElementById('sidebar');const backdrop=document.getElementById('sidebar-backdrop');const menu_btn=document.getElementById('menu-btn');const mobile_query=window.matchMedia('(max-width:1023px)');const reduced_motion={matches:false};/*animations force-enabled*/
 function reconcile_sidebar(){try{ if(!sidebar||!backdrop||!menu_btn) return; /* home: always start collapsed for a clean launchpad */ sidebar.classList.add('collapsed');backdrop.classList.remove('open');menu_btn.setAttribute('aria-expanded',String(!sidebar.classList.contains('collapsed')))}catch(e){}}

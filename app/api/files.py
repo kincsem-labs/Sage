@@ -77,7 +77,14 @@ async def download_file(
     blob, mime, name = FileService(conn, settings).download(file_id)
     safe = "".join(c if c.isalnum() or c in " ._-" else "_" for c in name) or "file"
     disposition = f"inline; filename=\"file\"; filename*=UTF-8''{quote(safe)}"
-    return FileResponse(str(blob), media_type=mime, headers={"Content-Disposition": disposition})
+    return FileResponse(
+        str(blob),
+        media_type=mime,
+        headers={
+            "Content-Disposition": disposition,
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/api/files/{file_id}/excerpts")
