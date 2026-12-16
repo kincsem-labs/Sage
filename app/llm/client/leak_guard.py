@@ -1,4 +1,5 @@
 """Strip leaked tool-call text gemma writes alongside structured tool_calls."""
+import json
 import re
 
 # Leaked tool-call text some models emit as visible content even though they
@@ -33,6 +34,18 @@ _LEAKED_SIGNATURE_RE = re.compile(
 
 def _strip_leaked_calls(text: str) -> str:
     if not text:
+        return text
+    # F11 early exit: a payload json.loads() parses cleanly cannot carry a
+    # prose-style leak -- per the grammar argument in the audit, call-shaped
+    # text inside a valid JSON document can only live in string VALUES, where
+    # it is genuine data (e.g. a lesson explanation quoting run_probe({...})
+    # prose). Stripping such strings destroys content. Non-JSON input keeps
+    # the historical regex-stripping path byte-identically below.
+    try:
+        json.loads(text)
+    except (ValueError, TypeError):
+        pass
+    else:
         return text
     lowered = text.lower()
     if "call:" not in lowered and not any(
