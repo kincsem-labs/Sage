@@ -1,5 +1,5 @@
 # Sage. Docker Compose (single service)
-# https://totallynotbrent.github.io/sage/
+# https://kincsem-labs.github.io/Sage/
 services:
   sage:
     build: .
