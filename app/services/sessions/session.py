@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from typing import Any
@@ -10,10 +11,52 @@ from app.errors import NotFoundError
 from app.models import Message, Session
 from app.services.files import FileService
 from app.services.mastery import summarize_mastery
-from app.services.retrieval import Retriever
+from app.services.retrieval import (
+    Retriever,
+    bound_retrieval_candidates,
+    get_selection_memo,
+)
 from app.services.sessions.rows import plan_node_dict, question_dict
 from app.services.sessions.turn import TurnMixin
 from app.util import new_id, utc_now
+
+
+def _corpus_fingerprint(chunks: list[dict]) -> str:
+    """Stable digest of a candidate corpus for selection memoization.
+
+    Keys on ``file.updated_at`` (not chunk text): any re-ingest or library
+    change bumps it, so a cached selection can never be served for a changed
+    corpus. Chunks without identity metadata fall back to a content hash of
+    their fields, which is still exact for hand-built inputs.
+    """
+    parts: list[str] = []
+    seen: set[tuple] = set()
+    for chunk in chunks:
+        file_id = chunk.get("file_id")
+        version = chunk.get("file_updated_at")
+        if version is not None:
+            key = (file_id, version)
+            if key not in seen:
+                seen.add(key)
+                parts.append(f"F{key[0]}@{key[1]}")
+        else:
+            # no version metadata: hash the chunk's own content so the
+            # fingerprint still changes when the data does
+            digest = hashlib.sha256(
+                repr(
+                    (
+                        chunk.get("id"),
+                        file_id,
+                        chunk.get("chunk_index"),
+                        chunk.get("text"),
+                        chunk.get("unicode_text"),
+                        chunk.get("section"),
+                    )
+                ).encode("utf-8", "replace")
+            ).hexdigest()[:16]
+            parts.append(f"C{digest}")
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:32]
+
 
 PHASES = (
     "setup",
@@ -123,15 +166,16 @@ class SessionService(TurnMixin):
             )
             or {}
         )
-        selected_files = []
-        for file_id in session.file_ids:
-            try:
-                record = self.files.get(file_id)
-                selected_files.append(record.model_dump())
-            except NotFoundError:
-                selected_files.append(
-                    {"id": file_id, "status": "missing", "display_name": "(deleted)"}
-                )
+        # PERF-05: one IN(...) query for every selected file instead of one
+        # SELECT per id (N+1). Positional alignment keeps output order stable;
+        # ids that no longer resolve render the same "(deleted)" placeholder.
+        records = self.files.get_many(session.file_ids)
+        selected_files = [
+            record.model_dump()
+            if record is not None
+            else {"id": file_id, "status": "missing", "display_name": "(deleted)"}
+            for file_id, record in zip(session.file_ids, records)
+        ]
 
         return {
             "session": session.model_dump(),
@@ -241,16 +285,19 @@ class SessionService(TurnMixin):
             created_at=row["created_at"],
         )
 
-    def _select_chunks(self, session: Session, user_text: str) -> list[dict]:
-        ready_ids = self.files.get_ready_file_ids(session.file_ids)
-        ready_ids = self.files.expand_pairings(ready_ids)
-        all_chunks = self.files.get_chunks_for_files(ready_ids)
-        query = f"{session.goal}\n{user_text}"
+    def _rank_chunks_sync(
+        self, chunks: list[dict], query: str
+    ) -> list[dict]:
+        """Rank a candidate corpus (post-cap) lexically, then semantically.
+
+        Shared by the sync and async selection paths so both produce identical
+        results. Falls back to plain lexical scoring when hybrid ranking fails.
+        """
         try:
             from app.services.hybrid import select_hybrid
 
             return select_hybrid(
-                all_chunks,
+                chunks,
                 query,
                 budget=self.settings.context_chunk_budget,
                 per_file_cap=3,
@@ -260,13 +307,90 @@ class SessionService(TurnMixin):
             # Last-resort fallback: plain lexical score (bounded, never raises).
             try:
                 return self.retriever.select(
-                    all_chunks,
+                    chunks,
                     query,
                     budget=self.settings.context_chunk_budget,
                     per_file_cap=3,
                 )
             except Exception:
                 return []
+
+    async def _rank_chunks_async(
+        self, chunks: list[dict], query: str
+    ) -> list[dict]:
+        """Async twin of ``_rank_chunks_sync`` (embedding leg off-loop)."""
+        try:
+            from app.services.hybrid import async_select_hybrid
+
+            return await async_select_hybrid(
+                chunks,
+                query,
+                budget=self.settings.context_chunk_budget,
+                per_file_cap=3,
+                settings=self.settings,
+            )
+        except Exception:
+            try:
+                return self.retriever.select(
+                    chunks,
+                    query,
+                    budget=self.settings.context_chunk_budget,
+                    per_file_cap=3,
+                )
+            except Exception:
+                return []
+
+    def _prepare_candidates(self, session: Session) -> tuple[list[dict], list[str]]:
+        """Load the session's ready+paired corpus, capped for ranking.
+
+        Returns ``(capped_chunks, ready_ids)``. The cap is deterministic and a
+        no-op for corpora within RETRIEVAL_MAX_CANDIDATES.
+        """
+        ready_ids = self.files.get_ready_file_ids(session.file_ids)
+        ready_ids = self.files.expand_pairings(ready_ids)
+        all_chunks = self.files.get_chunks_for_files(ready_ids)
+        return bound_retrieval_candidates(all_chunks), ready_ids
+
+    def _select_chunks_memo_key(
+        self, chunks: list[dict], session: Session, user_text: str
+    ) -> tuple:
+        fingerprint = _corpus_fingerprint(chunks)
+        query = f"{session.goal}\n{user_text}"
+        return (fingerprint, self.settings.context_chunk_budget, query)
+
+    def _select_chunks(self, session: Session, user_text: str) -> list[dict]:
+        candidates, _ready_ids = self._prepare_candidates(session)
+        key = self._select_chunks_memo_key(candidates, session, user_text)
+        memo = get_selection_memo()
+        hit = memo.get(key)
+        if hit is not None:
+            # shallow copy: cached lists are shared immutable values; callers
+            # must never see (or mutate) the stored instance itself
+            return list(hit)
+        query = f"{session.goal}\n{user_text}"
+        selected = self._rank_chunks_sync(candidates, query)
+        memo.put(key, selected)
+        return list(selected)
+
+    async def _select_chunks_async(
+        self, session: Session, user_text: str
+    ) -> list[dict]:
+        """Async selection path used by the live turn pipeline.
+
+        Same corpus load, cap, and memoization as ``_select_chunks``; only the
+        embedding round-trip differs (runs on a worker thread via
+        ``async_select_hybrid`` so the event loop keeps serving other streams).
+        """
+        candidates, _ready_ids = self._prepare_candidates(session)
+        key = self._select_chunks_memo_key(candidates, session, user_text)
+        memo = get_selection_memo()
+        hit = memo.get(key)
+        if hit is not None:
+            return list(hit)
+        query = f"{session.goal}\n{user_text}"
+        selected = await self._rank_chunks_async(candidates, query)
+        memo.put(key, selected)
+        return list(selected)
 
     def _mastery_summary(self, session_id: str) -> str:
         return summarize_mastery(self.conn, session_id)
