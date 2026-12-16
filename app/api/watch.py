@@ -22,25 +22,32 @@ router = APIRouter()
 
 
 def _resolve_in_scope(candidate: str, settings: Settings) -> Path:
-    resolved = Path(candidate).resolve()
-    if resolved == Path(resolved.anchor):
+    # Normalize first (follows symlinks, collapses ".." segments) so the result
+    # cannot escape via traversal, then require it to lie inside one of the
+    # configured watch directories. Appending a separator to both sides lets a
+    # single `startswith` guard accept the directory itself and anything beneath
+    # it, keeping the containment check one analyzable barrier (CodeQL's
+    # recommended normalize-then-prefix-check pattern for path injection).
+    normalized = os.path.realpath(candidate)
+    normalized_path = Path(normalized)
+    if normalized_path == Path(normalized_path.anchor):
         raise HTTPException(
             status_code=400,
-            detail=f"path is a filesystem root: {resolved}",
+            detail=f"path is a filesystem root: {normalized}",
         )
+    scoped = normalized + os.sep
     for base in settings.watch_dirs:
-        base_resolved = Path(base).resolve()
-        if base_resolved == Path(base_resolved.anchor):
+        base_normalized = os.path.realpath(base)
+        if base_normalized == os.path.sep:
             continue
-        try:
-            common = os.path.commonpath([str(resolved), str(base_resolved)])
-        except ValueError:
-            continue
-        if common == str(base_resolved):
-            return resolved
+        base_prefix = base_normalized.rstrip(os.sep) + os.sep
+        if scoped.startswith(base_prefix):
+            # `scoped` passed the containment guard above; Path() drops the
+            # trailing separator, so this is the normalized absolute path.
+            return Path(scoped)
     raise HTTPException(
         status_code=400,
-        detail=f"path is outside the configured watch directories: {resolved}",
+        detail=f"path is outside the configured watch directories: {normalized}",
     )
 
 
@@ -62,6 +69,10 @@ async def add_watch(
     path = body.path.strip()
     if not path:
         raise HTTPException(status_code=400, detail="path must not be empty")
+    if "\0" in path:
+        # realpath() raises ValueError on embedded null bytes; reject cleanly
+        # with a 400 instead of bubbling up as an unhandled 500.
+        raise HTTPException(status_code=400, detail="path must not contain null bytes")
     if not settings.watch_dirs:
         raise HTTPException(
             status_code=400,
