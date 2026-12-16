@@ -202,7 +202,9 @@ class LearningService:
             return {"session": session.model_dump(), "questions": existing}
         self._delete_pending_questions(session_id, "check")
         topic = self._current_node_title(session) or session.goal
-        chunks = self.sessions._select_chunks(session, "check question")
+        # retrieval leans on the node title so check chunks stay on the
+        # topic just taught instead of reaching ahead into later nodes
+        chunks = self.sessions._select_chunks(session, f"check question on {topic}")
         count = self._adaptive_question_count(session_id, topic)
         questions = await request_questions(
             llm,
