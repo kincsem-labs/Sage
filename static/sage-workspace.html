@@ -47,6 +47,8 @@
 
 /* Inline tool-activity status shown where Sage types */
 .tool-status-line{font-family:var(--font-mono);font-size:11px;letter-spacing:0.05em;text-transform:uppercase;color:var(--accent);padding:var(--space-1) 0}
+.thinking-status{font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--meta);padding:var(--space-1) 0 var(--space-2)}
+.thinking-status:empty{display:none}
 
 .probe-wrap{max-width:min(920px,92%);width:100%;margin:0 auto var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-3) 0;position:relative}
 .probe-close{position:absolute;top:0;right:0;width:26px;height:26px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);color:var(--meta);font-size:16px;line-height:1;cursor:pointer;display:grid;place-items:center;z-index:2}
@@ -733,7 +735,7 @@ function addTypingIndicator() {
   const d = document.createElement('div');
   d.className = 'msg msg--assistant';
   d.id = 'typing-indicator';
-  d.innerHTML = `<div class="msg__role">Sage</div><div class="msg__bubble"><div class="typing-indicator"><div class="typing-indicator__bar"></div></div></div>`;
+  d.innerHTML = `<div class="msg__role">Sage</div><div class="msg__bubble"><div class="thinking-status" aria-live="polite"></div><div class="typing-indicator"><div class="typing-indicator__bar"></div></div></div>`;
   box.appendChild(d);
   box.scrollTop = box.scrollHeight;
   return d;
@@ -1276,6 +1278,43 @@ function setComposerError(message) {
 function setComposerStatus(message) {
   composerStatus.textContent = message;
 }
+/* Turn/tool status renders where Sage's reply lands — in the assistant
+   message area — not in the composer toolbar above the input. Before the
+   first token it sits in the typing placeholder's .thinking-status; once
+   streaming, it rides under the reply inside the streaming message wrapper
+   (never inside the bubble itself, whose innerHTML the delta renderer
+   replaces). A placeholder created just for an artifact generation is
+   flagged and removed together with its status; the real turn's typing
+   indicator survives status clears. */
+function setTurnStatus(message) {
+  const streaming_msg = document.getElementById('streaming-msg');
+  if (message) {
+    if (streaming_msg) {
+      let sl = streaming_msg.querySelector(':scope > .tool-status-line');
+      if (!sl) {
+        sl = document.createElement('div');
+        sl.className = 'tool-status-line';
+        streaming_msg.appendChild(sl);
+      }
+      sl.textContent = message;
+    } else {
+      let ind = document.getElementById('typing-indicator');
+      if (!ind) { ind = addTypingIndicator(); ind.dataset.turn_status = '1'; }
+      const st = ind.querySelector('.thinking-status');
+      if (st) st.textContent = message;
+    }
+    box.scrollTop = box.scrollHeight;
+    return;
+  }
+  const ind = document.getElementById('typing-indicator');
+  if (ind) {
+    const st = ind.querySelector('.thinking-status');
+    if (st) st.textContent = '';
+    if (ind.dataset.turn_status) removeTypingIndicator();
+  }
+  const sl = streaming_msg && streaming_msg.querySelector(':scope > .tool-status-line');
+  if (sl) sl.remove();
+}
 function clearComposerError() { setComposerError(''); }
 
 function tool_status_text(ev) {
@@ -1494,47 +1533,17 @@ function openAskMode() {
   show_card(card);
 }
 
+/* One question at a time: a batch shows a single card, the learner answers
+   it, the answer grades live, and only then does the next question appear.
+   Numbering and the reply text sent to the model stay batch-local, exactly
+   as the old all-at-once batches produced them. */
 function start_probe_batch(items, kind_label) {
   if (!Array.isArray(items) || !items.length) return;
-  const entries = [];
+  const queue = items.slice();
+  const parts = [];
+  let ordinal = 0;
+  let current = null;   // { card, question_id, options }
   let send_btn = null;
-  const submit = () => {
-    if (!send_btn || send_btn.disabled) return;
-    const parts = [];
-    entries.forEach(entry => {
-      const sel = entry.card.dataset.selected;
-      if (sel === '') return;
-      parts.push(`${entry.card.dataset.ordinal}: ${String.fromCharCode(65 + Number(sel))}`);
-      if (entry.question_id && sessionId) {
-        // checks grade through the same pipeline as probe/final questions so
-        // mastery is recorded and a wrong answer drops the session to remediate;
-        // the response also colors the card live (right/wrong at submit time)
-        fetch(`${API}/sessions/${sessionId}/quiz/${entry.question_id}/answer`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ choice_index: Number(sel), idk: /don'?t know/i.test(String(((entry.item && entry.item.options) || [])[Number(sel)] || '')) }),
-        }).then(r => r.ok ? r.json() : null).then(body => {
-          if (body && body.result) applyLiveGrade({ ...body.result, question_id: entry.question_id });
-        }).catch(() => {});
-      }
-    });
-    if (!parts.length) return;
-    entries.forEach(entry => entry.card.classList.add('sent'));
-    send_btn.disabled = true;
-    queue_probe_reply(parts.join('; '));
-  };
-  const update_state = () => {
-    if (!send_btn) return;
-    const open = entries.filter(entry => !entry.card.classList.contains('sent'));
-    const answered = open.filter(entry => entry.card.dataset.selected !== '');
-    answered.forEach(entry => {
-      if (!entry.card.dataset.answered_at) {
-        entry.card.dataset.answered_at = String(Math.round(performance.now()));
-      }
-    });
-    // the learner commits deliberately with the button; selecting the last
-    // answer only arms it, never auto-fires
-    send_btn.disabled = answered.length === 0;
-  };
   const wrap = document.createElement('div');
   wrap.className = 'probe-wrap';
   const close = document.createElement('button');
@@ -1543,36 +1552,86 @@ function start_probe_batch(items, kind_label) {
   close.setAttribute('aria-label', 'Dismiss questions');
   close.textContent = '×';
   close.onclick = () => { wrap.remove(); };
-  wrap.appendChild(close);
-  items.forEach((question, qi) => {
-    const marker_text = kind_label === 'check'
-          ? 'CHECK'
-          : kind_label === 'final'
-            ? `FINAL QUIZ · ${String(qi + 1).padStart(2, '0')}`
-            : `PROBE · ${String(qi + 1).padStart(2, '0')}`;
-    const card = build_probe_card(question, qi + 1, marker_text, update_state);
-    const qid = question && (question.question_id || question.id);
-    if (qid) card.dataset.question_id = String(qid);
-    entries.push({ card, question_id: qid });
-    wrap.appendChild(card);
-  });
   const actions = document.createElement('div');
   actions.className = 'probe-actions';
   send_btn = document.createElement('button');
   send_btn.type = 'button';
   send_btn.className = 'probe-send';
-  send_btn.textContent = 'Send answers';
+  send_btn.textContent = 'Submit answer';
   send_btn.disabled = true;
-  send_btn.onclick = submit;
-  actions.appendChild(send_btn);
+  wrap.appendChild(close);
   wrap.appendChild(actions);
   // Checks render inline in the chat as part of Sage's message flow.
   const streamEl = document.getElementById('streaming-msg');
   if (streamEl) streamEl.remove();
   box.appendChild(wrap);
-  box.scrollTop = box.scrollHeight;
-  entries.forEach(entry => show_card(entry.card));
-  render_math(false);
+
+  const reveal_next = () => {
+    const question = queue.shift();
+    if (!question) {
+      // batch done: the graded cards stay on screen as history (dimmed),
+      // the controls drop away, and the combined reply goes to the model
+      actions.remove();
+      close.remove();
+      if (parts.length) {
+        const reply = parts.join('; ');
+        parts.length = 0;
+        queue_probe_reply(reply);
+      }
+      return;
+    }
+    ordinal += 1;
+    const marker_text = kind_label === 'check'
+      ? 'CHECK'
+      : kind_label === 'final'
+        ? `FINAL QUIZ · ${String(ordinal).padStart(2, '0')}`
+        : `PROBE · ${String(ordinal).padStart(2, '0')}`;
+    const card = build_probe_card(question, ordinal, marker_text, update_state);
+    const qid = question && (question.question_id || question.id);
+    if (qid) card.dataset.question_id = String(qid);
+    card.dataset.rendered_at = String(Math.round(performance.now()));
+    current = { card, question_id: qid, options: (question && Array.isArray(question.options)) ? question.options : [] };
+    wrap.insertBefore(card, actions);
+    box.scrollTop = box.scrollHeight;
+    show_card(card);
+    render_math(false);
+  };
+
+  const submit = () => {
+    if (!current || send_btn.disabled) return;
+    const sel = current.card.dataset.selected;
+    if (sel === '') return;
+    parts.push(`${current.card.dataset.ordinal}: ${String.fromCharCode(65 + Number(sel))}`);
+    current.card.classList.add('sent');
+    send_btn.disabled = true;
+    const qid = current.question_id;
+    const opts = current.options;
+    // the next question waits for the live grade so the learner sees
+    // right/wrong on this card before moving on
+    const after_grade = () => { setTimeout(reveal_next, 400); };
+    if (qid && sessionId) {
+      // checks grade through the same pipeline as probe/final questions so
+      // mastery is recorded and a wrong answer drops the session to remediate;
+      // the response colors the card live (right/wrong at submit time)
+      fetch(`${API}/sessions/${sessionId}/quiz/${qid}/answer`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ choice_index: Number(sel), idk: /don'?t know/i.test(String(opts[Number(sel)] || '')) }),
+      }).then(r => r.ok ? r.json() : null).then(body => {
+        if (body && body.result) applyLiveGrade({ ...body.result, question_id: qid });
+      }).catch(() => {}).then(after_grade);
+    } else {
+      after_grade();
+    }
+  };
+
+  const update_state = () => {
+    // deliberate commit only: selecting an answer arms the button, never auto-fires
+    send_btn.disabled = !current || current.card.dataset.selected === '';
+  };
+
+  send_btn.onclick = submit;
+  actions.appendChild(send_btn);
+  reveal_next();
 }
 
 function queue_probe_reply(text) {
@@ -1615,7 +1674,7 @@ async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
     return null;
   }
   clearComposerError();
-  setComposerStatus(`generating ${kind}...`);
+  setTurnStatus(`generating ${kind}...`);
   try {
     const res = await fetch(`${API}/sessions/${sessionId}/outputs`, {
       method: 'POST',
@@ -1627,7 +1686,7 @@ async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
       const detail = data && data.detail ? data.detail : {};
       const codes = Array.isArray(detail.issue_codes) ? detail.issue_codes : [];
       if (res.status === 422 && codes.includes('mermaid_invalid') && allowRetry) {
-        setComposerStatus('retrying...');
+        setTurnStatus('retrying...');
         return await requestArtifact(kind, prompt, count, false);
       }
       const message = artifactErrorMessage({}, codes);
@@ -1635,14 +1694,14 @@ async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
       if (kind === ARTIFACT_KIND.DIAGRAM) {
         appendErrorArtifact(kind, 'Diagram unavailable', message);
       }
-      setComposerStatus('');
+      setTurnStatus('');
       return null;
     }
-    setComposerStatus('');
+    setTurnStatus('');
     return data;
   } catch (e) {
     setComposerError('Connection error. Please try again.');
-    setComposerStatus('');
+    setTurnStatus('');
     return null;
   }
 }
@@ -1811,11 +1870,9 @@ async function sendMessage() {
           // Thinking is intentionally NOT displayed. single clean output per turn.
           void ev;
         } else if (ev.type === 'tool_call') {
-          setComposerStatus(tool_status_text(ev));
+          setTurnStatus(tool_status_text(ev));
         } else if (ev.type === 'tool_result') {
-          setComposerStatus('');
-          const sl = bubble && bubble.querySelector('.tool-status-line');
-          if (sl) sl.remove();
+          setTurnStatus('');
           if (ev.grade) applyLiveGrade(ev.grade);
           if (ev.name === 'run_probe' && Array.isArray(ev.questions) && ev.questions.length) {
             pendingCards.push({ items: ev.questions, kind: 'probe' });
@@ -1919,7 +1976,7 @@ async function sendMessage() {
   sendBtn.style.display = '';
   if (stopBtn) stopBtn.style.display = 'none';
   document.getElementById('attach-btn').style.display = '';
-  setComposerStatus('');
+  setTurnStatus('');
   removeTypingIndicator();
   const streamingEl = document.getElementById('streaming-msg');
   if (streamingEl) streamingEl.remove();
@@ -2055,47 +2112,18 @@ function startReviewFromCards(cards) {
 // (removed) showContinueGate: mid-lesson cards render directly after prose; the
 // only Continue control is the record_step_actions chip under the reply.
 
+/* Review cards also present one at a time: answer a card, it grades and
+   schedules itself, then the next due card appears. */
 function startReviewBatch(items, marker) {
   if (!Array.isArray(items) || !items.length) return;
-  const entries = [];
-  let send_btn = null;
+  const queue = items.slice();
+  const grades = [];
+  let ordinal = 0;
   const header_marker = marker || 'REVIEW';
-  const submit = () => {
-    if (!send_btn || send_btn.disabled) return;
-    const grades = [];
-    entries.forEach(entry => {
-      const sel = entry.card.dataset.selected;
-      if (sel === '') return;
-      const isIdk = /don'?t know/i.test(String(entry.item.options[Number(sel)] || ''));
-      const isCorrect = Number(sel) === entry.item._correct_index;
-      const outcome = isIdk ? 'idk' : (isCorrect ? 'correct' : 'incorrect');
-      const latency_ms = entry.card.dataset.rendered_at
-        ? Math.round(performance.now() - Number(entry.card.dataset.rendered_at))
-        : null;
-      grades.push({ card_id: entry.item._card_id, outcome, latency_ms });
-    });
-    entries.forEach(entry => entry.card.classList.add('sent'));
-    send_btn.disabled = true;
-    gradeReviewBatch(grades);
-  };
-  const update_state = () => {
-    if (!send_btn) return;
-    const open = entries.filter(e => !e.card.classList.contains('sent'));
-    const answered = open.filter(e => e.card.dataset.selected !== '');
-    // deliberate commit only: selecting the last card arms the button
-    send_btn.disabled = answered.length === 0;
-  };
+  let current = null;
+  let send_btn = null;
   const wrap = document.createElement('div');
   wrap.className = 'probe-wrap';
-  items.forEach((item, qi) => {
-    const card = build_probe_card(item, qi + 1, `${header_marker} · ${String(qi + 1).padStart(2, '0')}`, update_state);
-    // Track the correct answer so we can grade the review.
-    const correct = (item.question && item.question.correct_index != null)
-      ? item.question.correct_index
-      : (item._correct_index != null ? item._correct_index : -1);
-    entries.push({ card, item: { ...item, _correct_index: correct } });
-    wrap.appendChild(card);
-  });
   const actions = document.createElement('div');
   actions.className = 'probe-actions';
   send_btn = document.createElement('button');
@@ -2103,14 +2131,57 @@ function startReviewBatch(items, marker) {
   send_btn.className = 'probe-send';
   send_btn.textContent = 'Submit review';
   send_btn.disabled = true;
-  send_btn.onclick = submit;
-  actions.appendChild(send_btn);
   wrap.appendChild(actions);
   const streamEl = document.getElementById('streaming-msg');
   if (streamEl) streamEl.remove();
   box.appendChild(wrap);
-  box.scrollTop = box.scrollHeight;
-  entries.forEach(entry => show_card(entry.card));
+
+  const reveal_next = () => {
+    const item = queue.shift();
+    if (!item) {
+      // graded cards stay as history; the review grades post at the end
+      actions.remove();
+      if (grades.length) gradeReviewBatch(grades);
+      return;
+    }
+    ordinal += 1;
+    const card = build_probe_card(item, ordinal, `${header_marker} \u00b7 ${String(ordinal).padStart(2, '0')}`, update_state);
+    // Track the correct answer so we can grade the review.
+    const correct = (item.question && item.question.correct_index != null)
+      ? item.question.correct_index
+      : (item._correct_index != null ? item._correct_index : -1);
+    card.dataset.rendered_at = String(Math.round(performance.now()));
+    current = { card, item: { ...item, _correct_index: correct } };
+    wrap.insertBefore(card, actions);
+    box.scrollTop = box.scrollHeight;
+    show_card(card);
+  };
+
+  const submit = () => {
+    if (!current || send_btn.disabled) return;
+    const sel = current.card.dataset.selected;
+    if (sel === '') return;
+    const item = current.item;
+    const isIdk = /don'?t know/i.test(String(item.options[Number(sel)] || ''));
+    const isCorrect = Number(sel) === item._correct_index;
+    const outcome = isIdk ? 'idk' : (isCorrect ? 'correct' : 'incorrect');
+    const latency_ms = current.card.dataset.rendered_at
+      ? Math.round(performance.now() - Number(current.card.dataset.rendered_at))
+      : null;
+    grades.push({ card_id: item._card_id, outcome, latency_ms });
+    current.card.classList.add('sent');
+    send_btn.disabled = true;
+    setTimeout(reveal_next, 350);
+  };
+
+  const update_state = () => {
+    // deliberate commit only: selecting an answer arms the button
+    send_btn.disabled = !current || current.card.dataset.selected === '';
+  };
+
+  send_btn.onclick = submit;
+  actions.appendChild(send_btn);
+  reveal_next();
 }
 
 async function gradeReviewBatch(grades) {
