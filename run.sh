@@ -14,7 +14,9 @@ if [ ! -d ".venv" ]; then
 fi
 
 if [ ! -x ".venv/bin/uvicorn" ]; then
-    .venv/bin/python -m pip install -r requirements.txt
+    # Dev launcher: install prod pins + test extras (requirements-dev.txt
+    # pulls in requirements.txt). The Docker image installs prod only.
+    .venv/bin/python -m pip install -r requirements-dev.txt
 fi
 
 if command -v npm >/dev/null 2>&1 && [ ! -d "node_modules/mermaid" ]; then

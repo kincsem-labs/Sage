@@ -20,7 +20,7 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-# Python deps
+# Python deps — production only; dev/test extras live in requirements-dev.txt
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
