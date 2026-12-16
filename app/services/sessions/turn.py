@@ -413,9 +413,9 @@ class TurnMixin:
                                     }
                                 )
                             # Button-first: forward full artifact payloads so the UI
-                            # can render quiz/todo/latex cards in the right rail
+                            # can render figure cards in the right rail
                             # without any composer buttons or hardcoded prompts.
-                            if name in ("generate_quiz", "generate_todo", "generate_latex", "generate_figure") and not result.get("error"):
+                            if name == "generate_figure" and not result.get("error"):
                                 tool_event["artifact"] = {
                                     "kind": result.get("kind"),
                                     "title": result.get("title"),

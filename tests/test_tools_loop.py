@@ -384,14 +384,32 @@ def test_execute_tool_removed_mermaid_returns_unsupported():
     assert result.get("error")
 
 
-def test_execute_tool_quiz_count_mismatch_reports_issue_code():
+def test_removed_generation_tools_are_unsupported(settings):
+    ctx = ToolContext(
+        settings=SimpleNamespace(context_chunk_budget=8),
+        session_dict={"goal": "learn trees"},
+        chunks=[],
+        mastery_summary="mastery",
+        mode="grounded",
+        llm=FakeLLM(),
+    )
+
+    for name in ("generate_quiz", "generate_todo", "generate_latex"):
+        result = asyncio.run(execute_tool(name, {"topic": "trees"}, ctx))
+        assert result == {"error": "unsupported_output_kind"}
+
+    available = {tool["function"]["name"] for tool in available_tools(settings)}
+    assert not {"generate_quiz", "generate_todo", "generate_latex"} & available
+
+
+def test_execute_tool_generate_figure_repairs_after_empty_output():
     fake_llm = FakeLLM()
+    fake_llm.complete_json_responses.append("")
     fake_llm.complete_json_responses.append(
         json.dumps(
             {
-                "questions": [
-                    {"question": "q?", "options": ["a", "b"], "correct_index": 0}
-                ]
+                "title": "Recursion tree",
+                "html": '<figure><svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg></figure>',
             }
         )
     )
@@ -405,38 +423,18 @@ def test_execute_tool_quiz_count_mismatch_reports_issue_code():
         llm=fake_llm,
     )
 
-    result = asyncio.run(execute_tool("generate_quiz", {"topic": "t", "count": 5}, ctx))
-    assert result == {"error": "quiz_count"}
-
-
-def test_execute_tool_generate_todo_repairs_after_empty_output():
-    fake_llm = FakeLLM()
-    fake_llm.complete_json_responses.append("")
-    fake_llm.complete_json_responses.append(
-        json.dumps({"title": "Recursion plan", "items": [{"text": "Trace one call"}]})
-    )
-
-    ctx = ToolContext(
-        settings=SimpleNamespace(context_chunk_budget=8),
-        session_dict={},
-        chunks=[],
-        mastery_summary="",
-        mode="grounded",
-        llm=fake_llm,
-    )
-
-    result = asyncio.run(execute_tool("generate_todo", {"topic": "recursion"}, ctx))
+    result = asyncio.run(execute_tool("generate_figure", {"topic": "recursion"}, ctx))
 
     assert result == {
-        "kind": "todo",
-        "title": "Recursion plan",
-        "items": [{"text": "Trace one call", "done": False}],
+        "kind": "figure",
+        "title": "Recursion tree",
+        "html": '<figure><svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg></figure>',
     }
     complete_calls = [c for c in fake_llm.calls if c["kind"] == "complete_json"]
     assert len(fake_llm.calls) == 2
     assert len(complete_calls) == 2
     first_user = complete_calls[0]["messages"][1]
-    assert "output_kind=todo about: recursion" in first_user["content"]
+    assert "output_kind=figure about: recursion" in first_user["content"]
     assert "MUST stay within the current lesson thread" in first_user["content"]
     assert len(complete_calls[1]["messages"]) == 4
     assistant_echo = complete_calls[1]["messages"][2]
@@ -448,8 +446,8 @@ def test_execute_tool_generate_todo_repairs_after_empty_output():
     assert repair_note["role"] == "user"
     assert repair_note["content"] == (
         "Your previous answer could not be used (empty_output). "
-        "Return ONLY corrected JSON for output_kind=todo about recursion, "
-        'EXACTLY this shape: {"title":"...","items":[{"text":"...","done":false}]}'
+        "Return ONLY corrected JSON for output_kind=figure about recursion, "
+        'EXACTLY this shape: {"title":"...","html":"<figure>...</figure>"}'
     )
 
 

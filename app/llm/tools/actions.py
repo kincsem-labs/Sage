@@ -168,10 +168,6 @@ async def _run_generate(kind: str, arguments: dict, ctx) -> dict:
     if output is None:
         return {"error": "invalid_output"}
     payload = output.model_dump()
-    count = arguments.get("count")
-    if kind == "quiz" and isinstance(count, int) and 1 <= count <= 10:
-        if len(payload["questions"]) != count:
-            return {"error": "quiz_count"}
     payload["kind"] = kind
     return payload
 
