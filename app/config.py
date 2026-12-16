@@ -24,6 +24,15 @@ class Settings(BaseSettings):
     model: str = Field(default="", validation_alias="MODEL")
     searxng_url: str = Field(default="", validation_alias="SEARXNG_URL")
     sage_password: str = Field(default="", validation_alias="SAGE_PASSWORD")
+    sage_allow_no_auth: bool = Field(
+        default=False,
+        validation_alias="SAGE_ALLOW_NO_AUTH",
+        description=(
+            "Development-only escape hatch: boot without any password gate when "
+            "SAGE_PASSWORD is empty. Logs a loud warning. Never set on a host "
+            "reachable from a network."
+        ),
+    )
     ollama_num_ctx: int = Field(default=16384, validation_alias="OLLAMA_NUM_CTX")
     ollama_keep_alive: int = Field(default=-1, validation_alias="OLLAMA_KEEP_ALIVE")
     ollama_thinking: bool = Field(default=True, validation_alias="OLLAMA_THINKING")

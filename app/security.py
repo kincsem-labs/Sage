@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import time
 from urllib.parse import quote
 
@@ -13,6 +14,41 @@ OPEN_PREFIXES = ("/api/health", "/api/login", "/api/logout", "/login", "/auth/")
 _FAILED_LOGINS = 5
 _FAILED_WINDOW_SECONDS = 60.0
 _failed_attempts: dict[str, list[float]] = {}
+
+logger = logging.getLogger("app")
+
+
+class AuthNotConfiguredError(RuntimeError):
+    """Boot refused: no password configured and no-auth was not opted into."""
+
+
+def enforce_auth_policy(password: str, allow_no_auth: bool = False) -> None:
+    """Fail closed at boot when no password is configured.
+
+    An empty SAGE_PASSWORD used to disable AuthMiddleware entirely, so a
+    default install bound to 0.0.0.0 exposed the full API unauthenticated.
+    Refuse to start instead, unless the operator explicitly opts into
+    no-auth mode for local development (SAGE_ALLOW_NO_AUTH=true), which
+    logs a loud warning and is never appropriate on a reachable host.
+    """
+    if (password or "").strip():
+        return
+    if allow_no_auth:
+        logger.warning(
+            "SAGE_ALLOW_NO_AUTH is set and SAGE_PASSWORD is empty: starting "
+            "WITHOUT authentication (development only!). Anyone who can reach "
+            "this port gets full read/write access to your data. Never use "
+            "this on a host reachable from a network."
+        )
+        return
+    raise AuthNotConfiguredError(
+        "SAGE_PASSWORD is empty or unset, so Sage refuses to start without "
+        "authentication. Set SAGE_PASSWORD in .env (or the container "
+        "environment) to enable the login gate. For local development only, "
+        "you may explicitly opt in to running without a gate by setting "
+        "SAGE_ALLOW_NO_AUTH=true - never do this on a host reachable from a "
+        "network."
+    )
 
 
 def token_for(password: str) -> str:
