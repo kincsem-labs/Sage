@@ -88,6 +88,7 @@ def _run_boot_subprocess(env_overrides: dict, data_dir: str) -> subprocess.Compl
             "API_KEY": "test-key",
             "MODEL": "test-model",
             "API_URL": "http://127.0.0.1:9/v1",
+            "SAGE_PASSWORD": "",
         }
     )
     env.update(env_overrides)
@@ -146,6 +147,7 @@ def test_live_http_probe_before_and_after_guard(gate_expected, tmp_path):
                 "API_KEY": "test-key",
                 "MODEL": "test-model",
                 "API_URL": "http://127.0.0.1:9/v1",
+                "SAGE_PASSWORD": "",
             }
         )
         if gate_expected:
