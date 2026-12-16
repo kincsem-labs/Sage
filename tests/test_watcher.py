@@ -304,6 +304,60 @@ def test_watch_api_rejects_bad_paths(tmp_path, case, expected_fragment):
         assert expected_fragment in response.json()["error"]["message"]
 
 
+@pytest.mark.parametrize(
+    "case, expected_fragment",
+    [
+        # Traversal out of the watch root must be rejected, not just stripped.
+        ("traversal_parent", "outside the configured watch directories"),
+        ("traversal_deep", "outside the configured watch directories"),
+        # A sibling dir whose name merely starts with the base name must not
+        # slip through a naive prefix check (e.g. /watch/base-evil vs /watch/base).
+        ("sibling_prefix", "outside the configured watch directories"),
+        # Absolute paths outside the configured roots are rejected.
+        ("absolute_outside", "outside the configured watch directories"),
+        # Embedded null bytes are a clean 400, never an unhandled 500.
+        ("null_byte", "null bytes"),
+    ],
+)
+def test_watch_api_rejects_traversal_and_null(tmp_path, case, expected_fragment):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    base = tmp_path / "watch" / "base"
+    base.mkdir(parents=True)
+    # A sibling directory whose name shares the base prefix.
+    (tmp_path / "watch" / "base-evil").mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+
+    if case == "traversal_parent":
+        candidate = str(base / ".." / "elsewhere")
+    elif case == "traversal_deep":
+        candidate = str(base / ".." / ".." / ".." / "etc")
+    elif case == "sibling_prefix":
+        candidate = str(tmp_path / "watch" / "base-evil")
+    elif case == "absolute_outside":
+        candidate = str(outside)
+    elif case == "null_byte":
+        candidate = str(base) + "\x00evil"
+    else:  # pragma: no cover - guarded by parametrize
+        raise AssertionError(case)
+
+    app_settings = Settings(
+        data_dir=tmp_path / "data",
+        api_key="test-key",
+        api_url="http://127.0.0.1:9/v1",
+        watch_dirs=[str(base)],
+        watch_scan_seconds=3600,
+    )
+    app = create_app(app_settings)
+    with TestClient(app) as client:
+        response = client.post("/api/watch", json={"path": candidate})
+        assert response.status_code == 400, response.text
+        assert expected_fragment in response.json()["error"]["message"]
+
+
 def test_watch_api_aliased_paths_collapse(tmp_path):
     from fastapi.testclient import TestClient
 
