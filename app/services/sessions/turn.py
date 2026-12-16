@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
@@ -50,6 +51,22 @@ FINAL_QUIZ_PASS_FRACTION = 0.7
 CONVERSATION_ARC_MAX_MESSAGES = 150
 
 _MAX_TOOL_ITERATIONS = 6
+
+# F7 wall-clock bound on a single turn. _MAX_TOOL_ITERATIONS caps HOW MANY
+# tool loops may run, but nothing capped how LONG they could take: with the
+# client's transport retries stacking underneath, a wedged upstream burned
+# minutes per turn while the UI showed nothing. Budget is measured from the
+# moment generation starts and checked BETWEEN tool-loop iterations only --
+# an in-flight streaming completion always finishes its current attempt
+# first. On overrun the turn stops iterating and ends through the EXISTING
+# terminal-signal path (#45): raising ProviderError rides the same
+# except-handler -> _error_event -> visible SSE error chunk as any other
+# provider failure, so the frontend gains no new event shape. A dedicated
+# 'budget' status event is DEFERRED to a wave where the frontend may change.
+_TURN_WALL_CLOCK_BUDGET_SECONDS = 300.0
+_TURN_BUDGET_MESSAGE = (
+    "This reply took too long to generate. Please try again."
+)
 
 # Model-filled but server-owned tool arguments. 'status' is injected into
 # EVERY tool schema by the schema builders (app/llm/tools/schemas.py
@@ -139,6 +156,9 @@ class TurnMixin:
                     return
 
             cancel_event = llm.begin_inflight(session_id)
+            # F7: wall-clock start of THIS turn's generation work. Checked
+            # between tool-loop iterations below (never mid-stream).
+            turn_started_at = time.monotonic()
             buffer: list[str] = []
             try:
                 existing_marker = self.find_message(session_id, client_msg_id)
@@ -348,6 +368,23 @@ class TurnMixin:
 
                 ran_tool = False
                 for _ in range(_MAX_TOOL_ITERATIONS):
+                    # F7 wall-clock gate, BETWEEN iterations only: a wedged
+                    # upstream plus stacked retries must not burn the whole
+                    # budget into further attempts. Ends the turn through the
+                    # EXISTING terminal-signal path (ProviderError -> below's
+                    # except handler -> visible SSE error event); no new
+                    # frontend event, nothing invented.
+                    if (
+                        _ > 0
+                        and time.monotonic() - turn_started_at
+                        >= _TURN_WALL_CLOCK_BUDGET_SECONDS
+                    ):
+                        logging.getLogger(__name__).warning(
+                            "turn wall-clock budget (%ss) exceeded for session %s; ending turn",
+                            _TURN_WALL_CLOCK_BUDGET_SECONDS,
+                            session_id,
+                        )
+                        raise ProviderError("timeout", _TURN_BUDGET_MESSAGE)
                     had_tool_call = False
                     async for item in llm.stream_chat(
                         messages,

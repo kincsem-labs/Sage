@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -58,6 +59,39 @@ _STABLE_BUSY_MESSAGE = "The model is busy right now. Please try again shortly."
 _STABLE_GENERIC_MESSAGE = (
     "The model service did not return a usable response. Please try again."
 )
+
+# Exponential backoff between transport-retry attempts (audit F7: stacked
+# retry layers previously multiplied with NO pause -- a wedged upstream was
+# hammered back-to-back). Base ~0.5s doubling per burn-a-retry continue,
+# capped so the attempt list cannot outrun the turn wall-clock budget;
+# ±jitter keeps concurrent turns hitting the same wedged upstream from
+# re-syncing into a lockstep storm. Applied ONLY to the retry `continue`
+# paths from #45/#49 (silent-empty, stream-truncated, transport failure);
+# the older feature-downgrade and rate-limit continues are unchanged.
+_RETRY_BACKOFF_BASE_SECONDS = 0.5
+_RETRY_BACKOFF_CAP_SECONDS = 8.0
+_retry_rng = random.Random()
+
+
+def _retry_backoff_seconds(retry_index: int) -> float:
+    """Scheduled delay before retry number ``retry_index`` (0-based):
+    0.5s, 1s, 2s, 4s, 8s, then capped."""
+    return min(
+        _RETRY_BACKOFF_BASE_SECONDS * (2**retry_index),
+        _RETRY_BACKOFF_CAP_SECONDS,
+    )
+
+
+async def _sleep_retry_backoff(retry_index: int) -> None:
+    """Sleep the jittered backoff gap before burning a retry.
+
+    Jitter scales the scheduled delay by [0.5, 1.5). Tests replace this
+    seam with a recording stub (and pin ``_retry_rng``) so they never
+    sleep real seconds. Cancellable like any asyncio wait.
+    """
+    delay = _retry_backoff_seconds(retry_index)
+    factor = 0.5 + _retry_rng.random()
+    await asyncio.sleep(delay * factor)
 
 
 def _classify_provider_failure(exc: BaseException) -> tuple[str, str]:
@@ -380,6 +414,9 @@ class SageOllamaClient(LLMClient):
                             "upstream",
                             "The model returned an empty response. Retrying.",
                         )
+                        # F7: backoff before the next attempt instead of an
+                        # immediate hammer-retry (semantics otherwise intact)
+                        await _sleep_retry_backoff(_)
                         continue
                     # No retries left and the final attempt was still silent.
                     # Fall through to the terminal error chunk below so the
@@ -409,6 +446,9 @@ class SageOllamaClient(LLMClient):
                         "upstream",
                         "The model's stream ended before completion. Retrying.",
                     )
+                    # F7: backoff before the next attempt instead of an
+                    # immediate hammer-retry (semantics otherwise intact)
+                    await _sleep_retry_backoff(_)
                     continue
                 last_error = ProviderError(
                     "upstream",
@@ -456,6 +496,12 @@ class SageOllamaClient(LLMClient):
                 )
                 code, message = _classify_provider_failure(exc)
                 last_error = ProviderError(code, message)
+                if _ < self.config.max_retries - 1:
+                    # F7: backoff before hammering a wedged upstream again.
+                    # Only when another attempt actually remains -- the final
+                    # failure must not pad with a pointless sleep. Retry
+                    # accounting (attempts burned, terminal chunk) unchanged.
+                    await _sleep_retry_backoff(_)
                 continue
         if last_error is not None:
             # terminal chunk is the user-facing boundary: only classified,
