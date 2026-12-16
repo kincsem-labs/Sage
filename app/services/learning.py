@@ -512,11 +512,17 @@ class LearningService:
                 correct = sum(1 for r in finals if r["outcome"] == "correct")
                 fraction = correct / len(finals)
                 passed = fraction >= FINAL_QUIZ_PASS_FRACTION
+                # Filter non-str topics BEFORE sorting: a NULL/mixed topic set
+                # used to raise TypeError in sorted() (None vs str), which the
+                # answer endpoint does not catch -> unhandled 500 and the phase
+                # never advanced past final_quiz. For all-str inputs the output
+                # is byte-identical to the old behavior.
                 weak = sorted(
                     {
                         r["topic"]
                         for r in finals
                         if r["outcome"] in ("incorrect", "idk")
+                        and isinstance(r["topic"], str)
                     }
                 )
                 result["quiz_verdict"] = {

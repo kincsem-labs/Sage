@@ -196,15 +196,16 @@ def test_shared_timestamp_rows_order_by_rowid_insertion(settings, captured_state
     assert body[-1] == "Learner: tie breaker check"
 
 
-def test_blank_rows_never_qualify_but_whitespace_only_tabs_sneep_through(
-    settings, captured_states
-):
-    """KNOWN QUIRK (manager triages): the qualifying predicate is
-    TRIM(COALESCE(content,'')) != '', and SQLite's TRIM strips ONLY spaces.
-    Empty and space-only rows are excluded from the window AND the omission
-    COUNT, but a whitespace-only row made of tabs/newlines passes the filter
-    and renders as a near-empty arc line ('Learner: \\t '). Pinned verbatim;
-    a Python-side strip would change prompt bytes, so this stays as found.
+def test_blank_and_whitespace_only_rows_never_qualify(settings, captured_states):
+    """FIXED (was a KNOWN QUIRK pinned verbatim in R-03): whitespace-only
+    content no longer sneaks into the digest.
+
+    The qualifying predicate used to be TRIM(COALESCE(content,'')) != '',
+    and SQLite's bare TRIM strips ONLY spaces: a row of tabs/newlines passed
+    the filter and rendered a near-empty arc line ('Learner: \\t '). The
+    predicate now hands TRIM an explicit whitespace charset, so
+    whitespace-only rows are excluded from the window AND from the omission
+    count, exactly like empty and space-only rows.
     """
     session_id = _make_session(settings)
     conn = _open(settings)
@@ -223,16 +224,43 @@ def test_blank_rows_never_qualify_but_whitespace_only_tabs_sneep_through(
     _run_turn(settings, session_id, "still short")
     arc = _arc(settings, captured_states)
     assert "omitted" not in arc
-    # index 4 ("\t\n"): newline flattened to space -> snippet "\t ", which
-    # TRIM() never strips, so the row survives into the digest
+    # index 4 ("\t\n") is whitespace-only: excluded, not rendered
     assert arc == "\n".join(
         [
             "Learner: real one",
             "You: real two",
-            "Learner: \t ",
             "Learner: still short",
         ]
     )
+
+
+def test_whitespace_only_assistant_reply_not_used_as_previous_reply(
+    settings, captured_states
+):
+    # direct unit pin for the same predicate on the your_previous_reply
+    # selector: a whitespace-only assistant row must not shadow the real
+    # previous reply (it used to win the LIMIT 1 pick and inject junk)
+    session_id = _make_session(settings)
+    conn = _open(settings)
+    seeded = [
+        ("user", "first question"),
+        ("assistant", "the quadratic formula"),
+        ("user", "thanks"),
+        ("assistant", "\t\n"),
+    ]
+    for i, (role, content) in enumerate(seeded):
+        conn.execute(
+            "INSERT INTO messages (id, session_id, client_msg_id, role, kind,"
+            " content, payload_json, citations_json, partial, created_at)"
+            " VALUES (?, ?, NULL, ?, 'text', ?, NULL, '[]', 0, ?)",
+            (new_id(), session_id, role, content, _ts(i)),
+        )
+    conn.commit()
+    conn.close()
+
+    _run_turn(settings, session_id, "wrap up")
+    state = captured_states[-1]
+    assert state["your_previous_reply"].startswith("the quadratic formula")
 
 
 def test_partial_rows_are_invisible_to_the_arc(settings, captured_states):

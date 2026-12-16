@@ -140,8 +140,14 @@ def _valid_question(item: Any) -> QuizQuestionInput | None:
     question = item.get("question")
     if not isinstance(question, str) or not question.strip():
         return None
+    # A non-str topic (e.g. int 42 from a sloppy model payload) used to raise
+    # an UNCAUGHT pydantic ValidationError out of the constructor, sinking the
+    # whole batch despite its other items being usable. Coerce to None: the
+    # verdict path filters non-str topics defensively anyway.
+    raw_topic = item.get("topic")
+    topic = raw_topic if isinstance(raw_topic, str) else None
     candidate = QuizQuestionInput(
-        topic=item.get("topic"),
+        topic=topic,
         difficulty=item.get("difficulty", 3),
         question=question.strip(),
         options=options,

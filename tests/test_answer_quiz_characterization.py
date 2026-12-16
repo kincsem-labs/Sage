@@ -441,18 +441,19 @@ def test_final_verdict_absent_until_last_final_answer_lands(conn, settings):
     assert third["result"]["quiz_verdict"]["total"] == 3
 
 
-def test_final_verdict_with_mixed_none_and_string_topics_crashes_known_issue(
+def test_final_verdict_with_mixed_null_and_string_topics_filters_null(
     conn, settings
 ):
-    """KNOWN ISSUE (manager triages): weak_topics sorting crashes on mixed
-    None/str topics.
+    """FIXED (was a KNOWN ISSUE pinned in R-03 characterization): a NULL
+    final-quiz topic no longer crashes the verdict.
 
     A final question whose topic is NULL (the model may return topic:null and
-    _insert_question stores it verbatim) sorts against string topics in
-    _answer_response: ``sorted({None, "alpha"})`` raises TypeError, which the
-    answer endpoint does not catch (only ValueError), so the learner gets a
-    500 and the session phase never advances. Pinned as-is, NOT fixed: this
-    PR is characterization-only and the fix is the manager's to commission.
+    _insert_question stores it verbatim) used to sort against string topics
+    in _answer_response: ``sorted({None, "alpha"})`` raised TypeError, which
+    the answer endpoint does not catch (only ValueError), so the learner got
+    a 500 and the session phase never advanced past final_quiz. The verdict
+    now filters non-str topics before sorting; the NULL row drops out of
+    weak_topics and the verdict renders normally.
     """
     session = _session(conn, settings)
     service = LearningService(conn, settings)
@@ -460,10 +461,56 @@ def test_final_verdict_with_mixed_none_and_string_topics_crashes_known_issue(
         conn, session.id, "final", topic=None, text="Null topic?"
     )
     q_str = _insert_question(conn, session.id, "final", topic="alpha", text="Str?")
-    service.answer_quiz(session.id, q_null, 1)  # wrong -> weak includes None
-    with pytest.raises(TypeError) as excinfo:
-        service.answer_quiz(session.id, q_str, 1)  # wrong + last -> sorted() crash
-    assert "not supported between instances" in str(excinfo.value)
+    service.answer_quiz(session.id, q_null, 1)  # wrong, NULL topic
+    last = service.answer_quiz(session.id, q_str, 1)  # wrong + last
+    verdict = last["result"]["quiz_verdict"]
+    assert verdict == {
+        "passed": False,
+        "correct": 0,
+        "total": 2,
+        "fraction": 0.0,
+        "weak_topics": ["alpha"],  # the NULL topic is filtered, not sorted
+    }
+    assert last["session"]["phase"] == "remediate"
+
+
+def test_final_verdict_idk_and_correct_mix_null_topic_out_of_weak(conn, settings):
+    # direct unit pin: incorrect + idk string topics collect into weak;
+    # a NULL-topic incorrect row contributes nothing; correct rows never do.
+    session = _session(conn, settings)
+    service = LearningService(conn, settings)
+    q_ids = [
+        _insert_question(conn, session.id, "final", topic="keep", text="K?"),
+        _insert_question(conn, session.id, "final", topic=None, text="N?"),
+        _insert_question(conn, session.id, "final", topic="also", text="A?"),
+        _insert_question(conn, session.id, "final", topic="right", text="R?"),
+    ]
+    service.answer_quiz(session.id, q_ids[0], 1)  # incorrect -> weak "keep"
+    service.answer_quiz(session.id, q_ids[1], 1)  # incorrect, NULL -> dropped
+    service.answer_quiz(session.id, q_ids[2], idk=True)  # idk -> weak "also"
+    last = service.answer_quiz(session.id, q_ids[3], 0)  # correct
+    verdict = last["result"]["quiz_verdict"]
+    assert verdict["weak_topics"] == ["also", "keep"]
+    assert verdict["total"] == 4
+    assert last["session"]["phase"] == "remediate"  # 1/4 fails the bar
+
+
+def test_final_verdict_all_null_topics_renders_empty_weak(conn, settings):
+    # every final topic NULL: the verdict must still render so the phase can
+    # advance (pre-fix this produced weak_topics [None]; it must be [])
+    session = _session(conn, settings)
+    service = LearningService(conn, settings)
+    qids = [
+        _insert_question(conn, session.id, "final", topic=None, text=f"N{i}?")
+        for i in range(2)
+    ]
+    last = None
+    for qid in qids:
+        last = service.answer_quiz(session.id, qid, 1)
+    verdict = last["result"]["quiz_verdict"]
+    assert verdict["weak_topics"] == []
+    assert verdict["passed"] is False
+    assert last["session"]["phase"] == "remediate"
 
 
 # ---------------------------------------------------------------------------
