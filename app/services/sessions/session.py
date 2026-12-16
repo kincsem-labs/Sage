@@ -117,10 +117,21 @@ class SessionService(TurnMixin):
             raise NotFoundError("session", session_id)
         return self._to_session(session)
 
-    def list(self) -> list[Session]:
-        rows = self.conn.execute(
-            "SELECT * FROM sessions ORDER BY updated_at DESC"
-        ).fetchall()
+    def list(self, limit: int | None = None) -> list[Session]:
+        # PERF-09: the limit is pushed into SQL so SQLite stops at the index
+        # boundary instead of materializing every session row and slicing in
+        # Python. The endpoint contract only exposes ``limit`` (no offset or
+        # cursor), so a simple LIMIT is the whole story; ORDER BY updated_at
+        # DESC rides idx_sessions_updated (#47) and its tie order (index key +
+        # rowid) is unchanged by LIMIT, so the returned prefix is identical to
+        # what the old load-all-then-slice path produced. Non-positive limits
+        # keep the historical "no cap" meaning; None means all rows.
+        sql = "SELECT * FROM sessions ORDER BY updated_at DESC"
+        params: tuple = ()
+        if limit is not None and limit > 0:
+            sql += " LIMIT ?"
+            params = (limit,)
+        rows = self.conn.execute(sql, params).fetchall()
         return [self._to_session(dict(r)) for r in rows]
 
     def load_full(self, session_id: str) -> dict[str, Any]:

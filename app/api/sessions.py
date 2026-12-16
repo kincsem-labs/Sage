@@ -42,10 +42,9 @@ async def list_sessions(
     conn: sqlite3.Connection = Depends(get_conn),
     settings: Settings = Depends(get_app_settings),
 ) -> list[Session]:
-    sessions = SessionService(conn, settings).list()
-    if limit is not None and limit > 0:
-        sessions = sessions[:limit]
-    return sessions
+    # PERF-09: limit is applied in SQL (see SessionService.list); the previous
+    # load-all-then-slice-in-Python path is gone. Wire format unchanged.
+    return SessionService(conn, settings).list(limit=limit)
 
 
 @router.post("/api/sessions/bulk-delete")

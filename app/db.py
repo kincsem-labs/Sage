@@ -8,7 +8,12 @@ from fastapi import Request
 
 from app.config import Settings
 
-SCHEMA_VERSION = 5
+# Bump whenever the schema below changes: _create_and_migrate skips its full
+# sweep on DBs whose schema_version stamp already equals this value (PERF-08),
+# so a stale stamp must never survive a schema edit. Bumping to 6 forces one
+# final full sweep on DBs stamped by earlier versions (#40/#47 changed the
+# schema without bumping).
+SCHEMA_VERSION = 6
 
 # fmt: off
 _DDL = """
@@ -274,92 +279,127 @@ def _hydrate_settings_from_preferences(settings: Settings, db_path: Path) -> Non
         settings.ollama_thinking = bool(row["thinking"])
 
 
+def _schema_is_current(conn: sqlite3.Connection) -> bool:
+    """True when the DB already carries the current schema (PERF-08 stamp).
+
+    Reads the ``schema_version`` stamp written by the last completed sweep.
+    Any doubt — missing table, empty table, wrong version, query error —
+    reports False so the caller runs the full sweep, which restamps on
+    success. Because only a completed sweep writes the stamp, an interrupted
+    migration leaves the old (or no) stamp and the next boot retries.
+    """
+    try:
+        row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+    except sqlite3.Error:
+        return False
+    return row is not None and row[0] == SCHEMA_VERSION
+
+
 def _create_and_migrate(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(_DDL)
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
-        if "nodes_since_check" not in cols:
-            conn.execute(
-                "ALTER TABLE sessions ADD COLUMN nodes_since_check INTEGER NOT NULL DEFAULT 0"
-            )
-        for table, name, ddl in _MIGRATED_COLUMNS:
-            _ensure_column(conn, table, name, ddl)
-        mastery_cols = {r[1] for r in conn.execute("PRAGMA table_info(mastery_topics)")}
-        if "session_id" not in mastery_cols:
-            conn.executescript(
-                """
-                ALTER TABLE mastery_topics RENAME TO mastery_topics_legacy;
-                CREATE TABLE mastery_topics (
-                    session_id       TEXT NOT NULL DEFAULT '',
-                    topic            TEXT NOT NULL,
-                    label            TEXT NOT NULL,
-                    confidence       REAL NOT NULL DEFAULT 0,
-                    observed_count   INTEGER NOT NULL DEFAULT 0,
-                    correct_count    INTEGER NOT NULL DEFAULT 0,
-                    idk_count        INTEGER NOT NULL DEFAULT 0,
-                    overconfident_count INTEGER NOT NULL DEFAULT 0,
-                    underconfident_count INTEGER NOT NULL DEFAULT 0,
-                    last_assessed_at TEXT,
-                    evidence_json    TEXT NOT NULL DEFAULT '[]',
-                    notes            TEXT,
-                    PRIMARY KEY (session_id, topic)
-                );
-                INSERT INTO mastery_topics (session_id, topic, label, confidence,
-                    observed_count, correct_count, idk_count, overconfident_count,
-                    underconfident_count, last_assessed_at, evidence_json, notes)
-                SELECT '', topic, label, confidence, observed_count, correct_count,
-                    idk_count, overconfident_count, underconfident_count,
-                    last_assessed_at, evidence_json, notes
-                FROM mastery_topics_legacy;
-                DROP TABLE mastery_topics_legacy;
-                """
-            )
-        conn.execute(
-            "UPDATE quiz_questions SET latency_ms = "
-            "CAST(ROUND((julianday(answered_at) - julianday(created_at)) * 86400000) AS INTEGER) "
-            "WHERE latency_ms IS NULL AND created_at IS NOT NULL AND answered_at IS NOT NULL"
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_files_status ON files (status)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_files_subject ON files (subject)")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_files_source_path ON files (source_path)"
-        )
-        # PERF-06: kill the remaining TEMP B-TREE plans measured by EXPLAIN
-        # QUERY PLAN on a prod-schema-scale DB (each verified before/after):
-        #   sessions ORDER BY updated_at      -> SCAN + TEMP B-TREE removed
-        #   pending quiz ORDER BY created_at  -> TEMP B-TREE removed
-        #   due cards ORDER BY due, reps      -> TEMP B-TREE removed
-        #   review GROUP BY topic             -> TEMP B-TREE removed
-        # Guarded like _ensure_column: ancient hand-built databases may carry
-        # subset schemas without these columns, and boot must never regress.
-        _ensure_index(
-            conn, "idx_sessions_updated", "sessions", "updated_at DESC"
-        )
-        _ensure_index(
-            conn,
-            "idx_quiz_session_status_created",
-            "quiz_questions",
-            "session_id, status, created_at",
-        )
-        _ensure_index(
-            conn, "idx_review_session_due_reps", "review_cards", "session_id, due, reps"
-        )
-        _ensure_index(
-            conn, "idx_review_session_topic", "review_cards", "session_id, topic"
-        )
-        conn.execute("DELETE FROM schema_version")
-        conn.execute(
-            "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
-        )
-        conn.execute(
-            "INSERT OR IGNORE INTO preferences (id, updated_at) VALUES (1, '')"
-        )
-        conn.commit()
+        # PERF-08: every boot used to re-run the full DDL script, the column
+        # and index probes, and the legacy quiz-latency backfill over the whole
+        # table. Once a DB is stamped at SCHEMA_VERSION that work is pure
+        # repetition, so skip it. Schema changes MUST bump SCHEMA_VERSION:
+        # the bump invalidates older stamps and forces exactly one full sweep
+        # (which picks up whatever the previous boots had deferred) before the
+        # DB can take the fast path again.
+        if _schema_is_current(conn):
+            return
+        _run_schema_sweep(conn)
     finally:
         conn.close()
+
+
+def _run_schema_sweep(conn: sqlite3.Connection) -> None:
+    """Full create/migrate pass; stamps SCHEMA_VERSION on completion.
+
+    The whole sweep runs in one transaction and commits at the end, so a
+    crash mid-migration leaves the old stamp untouched and the next boot
+    retries instead of half-converging.
+    """
+    conn.executescript(_DDL)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+    if "nodes_since_check" not in cols:
+        conn.execute(
+            "ALTER TABLE sessions ADD COLUMN nodes_since_check INTEGER NOT NULL DEFAULT 0"
+        )
+    for table, name, ddl in _MIGRATED_COLUMNS:
+        _ensure_column(conn, table, name, ddl)
+    mastery_cols = {r[1] for r in conn.execute("PRAGMA table_info(mastery_topics)")}
+    if "session_id" not in mastery_cols:
+        conn.executescript(
+            """
+            ALTER TABLE mastery_topics RENAME TO mastery_topics_legacy;
+            CREATE TABLE mastery_topics (
+                session_id       TEXT NOT NULL DEFAULT '',
+                topic            TEXT NOT NULL,
+                label            TEXT NOT NULL,
+                confidence       REAL NOT NULL DEFAULT 0,
+                observed_count   INTEGER NOT NULL DEFAULT 0,
+                correct_count    INTEGER NOT NULL DEFAULT 0,
+                idk_count        INTEGER NOT NULL DEFAULT 0,
+                overconfident_count INTEGER NOT NULL DEFAULT 0,
+                underconfident_count INTEGER NOT NULL DEFAULT 0,
+                last_assessed_at TEXT,
+                evidence_json    TEXT NOT NULL DEFAULT '[]',
+                notes            TEXT,
+                PRIMARY KEY (session_id, topic)
+            );
+            INSERT INTO mastery_topics (session_id, topic, label, confidence,
+                observed_count, correct_count, idk_count, overconfident_count,
+                underconfident_count, last_assessed_at, evidence_json, notes)
+            SELECT '', topic, label, confidence, observed_count, correct_count,
+                idk_count, overconfident_count, underconfident_count,
+                last_assessed_at, evidence_json, notes
+            FROM mastery_topics_legacy;
+            DROP TABLE mastery_topics_legacy;
+            """
+        )
+    conn.execute(
+        "UPDATE quiz_questions SET latency_ms = "
+        "CAST(ROUND((julianday(answered_at) - julianday(created_at)) * 86400000) AS INTEGER) "
+        "WHERE latency_ms IS NULL AND created_at IS NOT NULL AND answered_at IS NOT NULL"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_status ON files (status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_files_subject ON files (subject)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_files_source_path ON files (source_path)"
+    )
+    # PERF-06: kill the remaining TEMP B-TREE plans measured by EXPLAIN
+    # QUERY PLAN on a prod-schema-scale DB (each verified before/after):
+    #   sessions ORDER BY updated_at      -> SCAN + TEMP B-TREE removed
+    #   pending quiz ORDER BY created_at  -> TEMP B-TREE removed
+    #   due cards ORDER BY due, reps      -> TEMP B-TREE removed
+    #   review GROUP BY topic             -> TEMP B-TREE removed
+    # Guarded like _ensure_column: ancient hand-built databases may carry
+    # subset schemas without these columns, and boot must never regress.
+    _ensure_index(
+        conn, "idx_sessions_updated", "sessions", "updated_at DESC"
+    )
+    _ensure_index(
+        conn,
+        "idx_quiz_session_status_created",
+        "quiz_questions",
+        "session_id, status, created_at",
+    )
+    _ensure_index(
+        conn, "idx_review_session_due_reps", "review_cards", "session_id, due, reps"
+    )
+    _ensure_index(
+        conn, "idx_review_session_topic", "review_cards", "session_id, topic"
+    )
+    conn.execute("DELETE FROM schema_version")
+    conn.execute(
+        "INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,)
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO preferences (id, updated_at) VALUES (1, '')"
+    )
+    conn.commit()
 
 
 def open_db(db_path: Path) -> sqlite3.Connection:
