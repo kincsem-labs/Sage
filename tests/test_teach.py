@@ -124,6 +124,46 @@ def test_advance_requires_teach_phase(conn, settings):
         TeachService(conn, settings).advance(session.id)
 
 
+def test_advance_falls_back_to_positional_on_cyclic_plan(conn, settings):
+    session = _create_session(conn, settings)
+    nodes = [
+        ("c1", "k1", "First", '["k2"]', 0),
+        ("c2", "k2", "Second", '["k1"]', 1),
+    ]
+    for node_id, node_key, title, deps, position in nodes:
+        conn.execute(
+            "INSERT INTO plan_nodes (id, session_id, node_key, title, description, "
+            "depends_on_json, status, position, children_json) "
+            "VALUES (?, ?, ?, ?, NULL, ?, 'pending', ?, '[]')",
+            (node_id, session.id, node_key, title, deps, position),
+        )
+    conn.execute(
+        "UPDATE sessions SET phase = 'teach' WHERE id = ?", (session.id,)
+    )
+    conn.commit()
+    result = TeachService(conn, settings).advance(session.id)
+    assert result["node"]["node_key"] == "k1"
+    assert result["node"]["status"] == "current"
+    assert result["session"]["phase"] == "teach"
+
+
+def test_complete_rejects_without_completed_topics(conn, settings):
+    session = _create_session(conn, settings)
+    with pytest.raises(
+        ValueError, match="cannot complete a lesson with no completed topics"
+    ):
+        TeachService(conn, settings).complete(session.id)
+    conn.execute(
+        "INSERT INTO plan_nodes (id, session_id, node_key, title, description, "
+        "depends_on_json, status, position, children_json) "
+        "VALUES ('p1', ?, 'k1', 'Basics', NULL, '[]', 'done', 0, '[]')",
+        (session.id,),
+    )
+    conn.commit()
+    result = TeachService(conn, settings).complete(session.id)
+    assert result["session"]["phase"] == "complete"
+
+
 def test_continue_from_remediate_resets_counter(conn, settings):
     session = _teach_session(conn, settings, phase="remediate")
     result = TeachService(conn, settings).continue_after_remediate(session.id)

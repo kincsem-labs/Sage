@@ -6,6 +6,7 @@ import json
 import pytest
 
 from app.errors import ProviderError
+from app.models import Plan, PlanNode
 from app.services.files import FileService
 from app.services.plans import PlansService
 from app.services.sessions import SessionService
@@ -32,6 +33,37 @@ def _planned_session(conn, settings, fake_llm):
     fake_llm.complete_json_responses = [json.dumps(_good_plan())]
     result = asyncio.run(PlansService(conn, settings).generate_plan(session.id, fake_llm))
     return session, result["plan"]
+
+
+def _graph_node(key: str, deps: list[str] | None = None) -> PlanNode:
+    return PlanNode(node_key=key, title=f"topic {key}", depends_on=deps or [])
+
+
+def test_validate_dependencies_accepts_valid_dag():
+    plan = Plan(
+        nodes=[
+            _graph_node("k1"),
+            _graph_node("k2", ["k1"]),
+            _graph_node("k3", ["k1", "k2"]),
+            _graph_node("k4", ["k2"]),
+        ]
+    )
+    assert plan.validate_dependencies() is True
+
+
+def test_validate_dependencies_rejects_two_node_cycle():
+    plan = Plan(nodes=[_graph_node("k1", ["k2"]), _graph_node("k2", ["k1"])])
+    assert plan.validate_dependencies() is False
+
+
+def test_validate_dependencies_rejects_self_dependency():
+    plan = Plan(nodes=[_graph_node("k1", ["k1"])])
+    assert plan.validate_dependencies() is False
+
+
+def test_validate_dependencies_rejects_dangling_reference():
+    plan = Plan(nodes=[_graph_node("k1", ["k9"])])
+    assert plan.validate_dependencies() is False
 
 
 
