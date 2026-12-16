@@ -14,6 +14,7 @@ from app.errors import (
     NotFoundError,
     ProviderError,
 )
+from app.llm.base import TOOL_STATUS_ARGUMENT
 from app.llm.client.leak_guard import _strip_leaked_calls
 from app.llm.messages import (
     build_chat_messages,
@@ -49,6 +50,23 @@ FINAL_QUIZ_PASS_FRACTION = 0.7
 CONVERSATION_ARC_MAX_MESSAGES = 150
 
 _MAX_TOOL_ITERATIONS = 6
+
+# Model-filled but server-owned tool arguments. 'status' is injected into
+# EVERY tool schema by the schema builders (app/llm/tools/schemas.py
+# _STATUS_PROP, app/llm/base.py TOOL_STATUS_PARAMETER) purely so the UI can
+# show a live "what am I doing" caption while the tool runs; no handler in
+# app/llm/tools reads it. It must therefore never take part in the
+# duplicate-call signature, or the model defeats dedupe simply by rewording
+# the caption between two identical calls (audit finding F5). If another
+# UI-only argument is ever added to the schemas, extend this set too.
+_RESERVED_UI_ARGS = frozenset({TOOL_STATUS_ARGUMENT})
+
+
+def _call_signature(name: str, arguments: dict) -> tuple[str, str]:
+    """Duplicate-loop key: tool name + argument substance, minus the
+    server-owned UI args the model varies freely (see _RESERVED_UI_ARGS)."""
+    substance = {k: v for k, v in arguments.items() if k not in _RESERVED_UI_ARGS}
+    return (name, json.dumps(substance, sort_keys=True))
 
 
 @dataclass
@@ -320,11 +338,17 @@ class TurnMixin:
                 # Track recent calls to break duplicate-call loops (model sometimes
                 # repeats the same tool call with the same arguments).
                 recent_calls: list[tuple[str, str]] = []
+                # Distinct tool_call ids already echoed into the message list.
+                # One assistant row PER CALL (not per stream): parallel calls in
+                # a single completion each get their own declaration, so every
+                # tool result appended below has a matching assistant row ahead
+                # of it (audit finding F5: the old once-per-stream echo orphaned
+                # results for the 2nd+ parallel calls).
+                echoed_call_ids: set[str] = set()
 
                 ran_tool = False
                 for _ in range(_MAX_TOOL_ITERATIONS):
                     had_tool_call = False
-                    echoed = False
                     async for item in llm.stream_chat(
                         messages,
                         session_id=session_id,
@@ -367,8 +391,30 @@ class TurnMixin:
                             if isinstance(model_status, str) and model_status.strip():
                                 tool_call_event["status"] = model_status
                             yield tool_call_event
-                            # Loop guard: same tool + same args as a previous call this turn
-                            call_sig = (name, json.dumps(arguments, sort_keys=True))
+                            # Assistant echo BEFORE the guard: one row per
+                            # distinct tool_call id, so EVERY tool result below
+                            # (including duplicate-guarded ones) has a matching
+                            # declaration ahead of it. Previously this ran once
+                            # per stream for the FIRST call only, orphaning the
+                            # results of parallel calls (audit finding F5).
+                            # For a single-call stream this is byte-identical
+                            # to the old behavior: same row, same position.
+                            call_id = str(item.get("id") or name)
+                            if call_id not in echoed_call_ids:
+                                messages.append(
+                                    {
+                                        "role": "assistant",
+                                        "content": item.get("assistant_content")
+                                        or None,
+                                        "tool_calls": item.get("raw_tool_calls"),
+                                    }
+                                )
+                                echoed_call_ids.add(call_id)
+                            # Loop guard: same tool + same argument substance as
+                            # a previous call this turn. Reserved server-owned
+                            # UI args ('status') are excluded from the signature
+                            # so varying the caption cannot defeat dedupe.
+                            call_sig = _call_signature(name, arguments)
                             if call_sig in recent_calls and name != "grade_answer":
                                 result = {
                                     "error": "duplicate_call",
@@ -396,16 +442,8 @@ class TurnMixin:
                                     "error"
                                 ):
                                     step_actions_recorded = True
-                            if not echoed:
-                                messages.append(
-                                    {
-                                        "role": "assistant",
-                                        "content": item.get("assistant_content")
-                                        or None,
-                                        "tool_calls": item.get("raw_tool_calls"),
-                                    }
-                                )
-                                echoed = True
+                            # (assistant echo for this call id already appended
+                            # above, before the duplicate guard)
                             messages.append(
                                 {
                                     "role": "tool",
@@ -583,10 +621,14 @@ class TurnMixin:
                     fallback = await self._fallback_prose_message(messages, llm)
                     if fallback:
                         full_text = fallback
-                        if not getattr(getattr(self, "settings", None), "streaming", False):
-                            yield {"type": "buffered_text", "text": full_text}
                 # Buffered mode (SAGE_STREAMING=false): emit the full sanitized reply
                 # as a single simulated-typing event the UI animates word-by-word.
+                # Single emission point: buffered_text fires AT MOST ONCE per turn.
+                # The fallback branch above used to yield its own buffered_text and
+                # then fell through to this same yield, doubling the wire bytes for
+                # tool-only turns and running the UI's dedupeQuestionText twice
+                # (audit finding F8). It now only assigns full_text; the guarded
+                # yield below covers both the plain-buffered and fallback paths.
                 if not getattr(self.settings, "streaming", False) and full_text:
                     yield {"type": "buffered_text", "text": full_text}
                 sent_ids = {c["id"] for c in chunks}
