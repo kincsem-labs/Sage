@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.api.deps import handle_value_error
@@ -113,43 +113,79 @@ async def download_file(
     )
 
 
+# PERF-05a: list mode used to return the ENTIRE document on every request —
+# payload grew linearly with file size. Now keyset-paginated on chunk_index
+# (stable, integer, unique per file): ``before_chunk=<index>`` fetches the
+# page ending just below that cursor; omit it for the document's final
+# (tail) page. Responses are bounded by ``limit`` (default 50, ceiling 200);
+# out-of-range values are rejected at validation, never silently clamped.
+# The response keeps the old ``excerpts`` item shape and adds ``total`` /
+# ``has_more`` so clients can render progress without fetching anything.
+EXCERPTS_DEFAULT_PAGE = 50
+EXCERPTS_MAX_PAGE = 200
+
+
 @router.get("/api/files/{file_id}/excerpts")
 async def get_excerpts(
     file_id: str,
     chunk: str | None = None,
+    before_chunk: int | None = Query(None, ge=0),
+    limit: int | None = Query(None, ge=1, le=EXCERPTS_MAX_PAGE),
     conn: sqlite3.Connection = Depends(get_conn),
 ) -> dict:
     if chunk is None:
-        # no chunk id given: list every chunk of the file in order so the
-        # home viewer can page through the whole document
+        # no chunk id given: paged listing of the file's chunks
+        file_row = conn.execute(
+            "SELECT id FROM files WHERE id = ?", (file_id,)
+        ).fetchone()
+        if file_row is None:
+            raise NotFoundError("file", file_id)
+        page_size = EXCERPTS_DEFAULT_PAGE if limit is None else int(limit)
+        total = int(
+            conn.execute(
+                "SELECT COUNT(*) AS n FROM chunks WHERE file_id = ?", (file_id,)
+            ).fetchone()["n"]
+        )
+        # Keyset scan: chunks strictly below the cursor walked downward, then
+        # flipped so the response page still reads oldest -> newest.
         rows = conn.execute(
             """
             SELECT c.*, f.display_name AS file_name
             FROM chunks c JOIN files f ON f.id = c.file_id
-            WHERE c.file_id = ?
-            ORDER BY c.chunk_index
+            WHERE c.file_id = ? AND (? IS NULL OR c.chunk_index < ?)
+            ORDER BY c.chunk_index DESC
+            LIMIT ?
             """,
-            (file_id,),
+            (file_id, before_chunk, before_chunk, page_size),
         ).fetchall()
-        if not rows:
-            file_row = conn.execute(
-                "SELECT id FROM files WHERE id = ?", (file_id,)
-            ).fetchone()
-            if file_row is None:
-                raise NotFoundError("file", file_id)
-            return {"excerpts": [], "file_id": file_id}
-        chunks = [dict(row) for row in rows]
+        page = list(reversed([dict(row) for row in rows]))
+        remaining = (
+            total
+            if before_chunk is None
+            else int(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM chunks "
+                    "WHERE file_id = ? AND chunk_index < ?",
+                    (file_id, before_chunk),
+                ).fetchone()["n"]
+            )
+        )
+        has_more = remaining > len(page)
         return {
             "file_id": file_id,
             "excerpts": [
                 {
-                    "chunk_id": chunk["id"],
-                    "chunk_index": chunk["chunk_index"],
-                    "location": format_location(chunk),
-                    "text": chunk["text"],
+                    "chunk_id": item["id"],
+                    "chunk_index": item["chunk_index"],
+                    "location": format_location(item),
+                    "text": item["text"],
                 }
-                for chunk in chunks
+                for item in page
             ],
+            "total": total,
+            "limit": page_size,
+            "next_before": page[0]["chunk_index"] if has_more and page else None,
+            "has_more": has_more,
         }
     row = conn.execute(
         """

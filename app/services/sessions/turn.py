@@ -128,7 +128,7 @@ class TurnMixin:
                     self.persist_user_message(session_id, user_text)
                 self.save_partial_marker(session_id, client_msg_id)
 
-                chunks = self._select_chunks(session, user_text)
+                chunks = await self._select_chunks_async(session, user_text)
                 mode = session.grounding_mode
                 strict_mode = mode == "strict" and not chunks
 
