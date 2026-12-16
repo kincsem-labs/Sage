@@ -1,0 +1,153 @@
+/* sage design + motion tokens. single source of truth for the spa.
+   ported from the old sage.css palette so the rebuild keeps the same look. */
+
+:root {
+  /* surfaces */
+  --bg: #1a1a19;
+  --surface: #2f2f2c;
+  --surface-raised: #3a3a37;
+  --surface-sunken: #141413;
+  --surface-warm: #404039;
+  --overlay: #383835;
+
+  /* lines */
+  --border: #444440;
+  --border-soft: #3a3a37;
+
+  /* text */
+  --fg: #f0efe8;
+  --fg-2: #dbd9d0;
+  --muted: #a8a69e;
+  --meta: #7a7872;
+
+  /* accents */
+  --accent: #c4a7e7;
+  --accent-dim: rgba(196, 167, 231, 0.12);
+  --accent-hover: #d0b8f0;
+  --foam: #9ccfd8;
+  --love: #eb6f92;
+  --gold: #f6c177;
+  --pine: #31748f;
+  --rose: #ebbcba;
+
+  /* type */
+  --font-display: 'Newsreader', Georgia, serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  /* space */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* shape */
+  --r: 8px;
+  --r-lg: 14px;
+  --sidebar-w: 260px;
+  --rail-w: 380px;
+
+  /* motion: one easing, one scale. every animation in the app draws from these. */
+  --ease: cubic-bezier(0.33, 1, 0.68, 1);        /* standard: fast-out, gentle settle */
+  --ease-emphasis: cubic-bezier(0.05, 0.7, 0.1, 1); /* entrances that want more drama */
+  --ease-in: cubic-bezier(0.32, 0, 0.67, 0);      /* exits accelerate away */
+  --dur-instant: 90ms;                            /* hover/press feedback */
+  --dur-fast: 160ms;                              /* small state changes */
+  --dur-base: 260ms;                              /* default entrance */
+  --dur-slow: 420ms;                              /* large surfaces, panels */
+  --dur-page: 320ms;                              /* route transition */
+  --stagger: 40ms;                                /* per-item step for grouped entrances */
+  /* compat aliases: ported page css still references the old names. */
+  --dur: var(--dur-fast);
+  --diagram-w: 340px;
+
+  /* elevation */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-2: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* the single entrance vocabulary. one rise+fade used by messages, cards, chips,
+   and lists so everything shares a rhythm. */
+@keyframes sage-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes sage-rise-small {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes sage-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes sage-word-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes sage-sweep {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes sage-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+/* route-level motion: the whole view rises in, the old one fades down. */
+@keyframes sage-view-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes sage-view-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.sage-view-in {
+  animation: sage-view-in var(--dur-page) var(--ease) both;
+}
+.sage-view-out {
+  animation: sage-view-out var(--dur-fast) var(--ease-in) both;
+  pointer-events: none;
+}
+
+/* motion utility classes. motion.js adds these; css does the actual animation.
+   --sage-delay lets a stagger set a per-item offset without inline styles. */
+.sage-enter {
+  animation: sage-rise var(--dur-base) var(--ease) both;
+  animation-delay: var(--sage-delay, 0ms);
+}
+.sage-enter-small {
+  animation: sage-rise-small var(--dur-fast) var(--ease) both;
+  animation-delay: var(--sage-delay, 0ms);
+}
+.sage-fade {
+  animation: sage-fade var(--dur-base) var(--ease) both;
+  animation-delay: var(--sage-delay, 0ms);
+}
+.sage-exit {
+  animation: sage-fade var(--dur-fast) var(--ease-in) reverse both;
+}
+.sage-word {
+  display: inline-block;
+  opacity: 0;
+  transform: translateY(4px);
+  animation: sage-word-in 320ms var(--ease) forwards;
+  animation-delay: var(--sage-delay, 0ms);
+}
+
+/* reduced motion: collapse everything to instant. motion.js also checks this in
+   js so it never schedules delays or word-wraps at all. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+}
