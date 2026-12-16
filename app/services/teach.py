@@ -195,7 +195,10 @@ class TeachService:
             },
             {"role": "user", "content": user},
         ]
-        text, error_text = await llm.complete_json(messages)
+        # Ladder rungs are PROSE (the instructions even say "do not return
+        # JSON"); routing them through complete_json forced format=json on
+        # the wire and mangled the free-text output.
+        text, error_text = await llm.complete_text(messages)
         if text is None:
             raise provider_error_from_text(error_text)
         step_text = text.strip()
