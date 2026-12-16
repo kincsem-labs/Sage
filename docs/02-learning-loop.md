@@ -9,7 +9,7 @@ One arc: probe what you know, teach it, check what stuck, re-teach the gaps.
 flowchart TB
     subgraph S0["Session start"]
         A["Welcome · 'teach me X'"] --> B["Diagnostic probe, adaptive questions + 'I don't know' option"]
-        B --> C{"Graded on answer + confidence + latency"}
+        B --> C{"Graded on your answer (and whether you said you don't know)"}
         C -->|"strong recall"| D["Strength profile: high"]
         C -->|"weak / unsure"| D["Strength profile: low"]
     end
@@ -21,13 +21,15 @@ flowchart TB
         F --> G["Teach topic. streaming prose, grounded in your files, sources cited"]
         G --> H{"You ask a question?"}
         H -->|"yes"| I["Answer in context, re-anchor the point"] --> G
-        H -->|"no"| J["Next topic in plan"]
+        H -->|"no"| CK{"Mid-lesson check question, grounded on the topic just taught"}
+        CK -->|"correct"| J["Next topic in plan"]
+        CK -->|"wrong / unsure"| R["Remediate: re-teach the same node, then re-check"] --> CK
         J -->|"topics remain"| G
         J -->|"no topics left"| K["Comprehensive final quiz"]
     end
     subgraph S3["Final quiz & resolve"]
         K --> L["Re-asks the probe questions + fresh questions spanning every node · deduplicated so nothing repeats"]
-        L --> M{"Quiz graded"}
+        L --> M{"Quiz graded against the pass bar"}
         M -->|"mastered"| N["Session complete · summary + history"]
         M -->|"gaps remain"| O["Re-teach just the missed points"] --> L
     end

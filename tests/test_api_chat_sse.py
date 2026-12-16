@@ -667,6 +667,11 @@ def test_build_plan_tool_result_carries_plan_diagram(
     assert len(plan_results) == 1
     # The plan no longer ships a mermaid flowchart (removed per user request).
     assert "plan_diagram" not in plan_results[0]
+    # but the nodes must be forwarded: without them the ui fell back to a
+    # full loadSession mid-stream, wiping the live chat bubble
+    forwarded = plan_results[0].get("nodes")
+    assert isinstance(forwarded, list) and len(forwarded) == 2
+    assert {node["node_key"] for node in forwarded} == {"g1", "g2"}
     assert plan_results[0]["summary"] == "plan ready: 2 nodes"
 
 

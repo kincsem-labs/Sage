@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages (session_id, client_msg_id);
 
 CREATE TABLE IF NOT EXISTS quiz_questions (
     id             TEXT PRIMARY KEY,
@@ -99,6 +100,7 @@ CREATE TABLE IF NOT EXISTS quiz_questions (
     answered_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_quiz_session ON quiz_questions (session_id);
+CREATE INDEX IF NOT EXISTS idx_quiz_session_status ON quiz_questions (session_id, status);
 
 CREATE TABLE IF NOT EXISTS plan_nodes (
     id             TEXT PRIMARY KEY,
@@ -296,6 +298,7 @@ def _create_and_migrate(db_path: Path) -> None:
             "CAST(ROUND((julianday(answered_at) - julianday(created_at)) * 86400000) AS INTEGER) "
             "WHERE latency_ms IS NULL AND created_at IS NOT NULL AND answered_at IS NOT NULL"
         )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_files_status ON files (status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_files_subject ON files (subject)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_files_source_path ON files (source_path)"

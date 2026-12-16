@@ -17,7 +17,7 @@ from app.errors import register_exception_handlers
 from app.llm.client import reset_llm_client
 from app.logging_setup import setup_logging
 from app.api.auth import router as auth_router
-from app.security import AuthMiddleware
+from app.security import AuthMiddleware, SecurityHeadersMiddleware
 from app.services.watcher import watcher_loop
 
 logger = logging.getLogger("app")
@@ -54,6 +54,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Sage", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.add_middleware(AuthMiddleware, password=settings.sage_password)
+    # added last, so it wraps the auth gate and stamps every response
+    app.add_middleware(SecurityHeadersMiddleware)
 
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)

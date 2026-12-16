@@ -32,10 +32,13 @@ class EmbedFallback:
     """Cosine-similarity rescue pass backed by a local embedding model."""
 
     def __init__(self, settings: Settings) -> None:
-        self.base_url = (settings.searxng_url or "").strip()
-        # Reuse the Ollama host the rest of the stack already assumes:
-        # default local inference endpoint.
-        self.embed_url = "http://localhost:11434/api/embed"
+        # the embedding fallback must follow the configured inference host; it
+        # was hardcoded to localhost:11434, so under compose or the brot proxy
+        # it always failed silently and production ran lexical-only.
+        base = (settings.api_url or "").strip().rstrip("/")
+        if base.endswith("/v1"):
+            base = base[: -len("/v1")]
+        self.embed_url = f"{base}/api/embed" if base else "http://localhost:11434/api/embed"
         self.model = _DEFAULT_EMBED_MODEL
         self._available: bool | None = None
 
