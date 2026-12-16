@@ -9,6 +9,7 @@ from app.llm.messages import make_system_prompt
 from app.llm.structured import provider_error_from_text
 from app.services.sessions import SessionService, plan_node_dict, question_dict
 from app.util import new_id, utc_now
+from app.services.domain import IDK_OPTION  # R-01 canonical
 
 # Checks are the mid-lesson loop: the server fires a check card after each
 # taught node (see turn.py), and a correct grade advances the plan while a
@@ -172,7 +173,7 @@ class TeachService:
         options = question_dict(question)["options"]
         chosen = question["user_choice"]
         chosen_text = (
-            "I don't know"
+            IDK_OPTION
             if chosen is None or chosen < 0
             else options[chosen] if 0 <= chosen < len(options) else str(chosen)
         )

@@ -23,6 +23,7 @@ from app.llm.messages import (
     format_location,
 )
 from app.llm.tools import available_tools, execute_tool
+from app.services.domain import CONTINUE_MARKER, FINAL_QUIZ_PASS_FRACTION  # noqa: F401 (canonical re-export)
 
 if TYPE_CHECKING:
     from app.llm.client import LLMClient
@@ -38,10 +39,9 @@ SUFFICIENCY_NOTICE = (
 # server-orchestrated hidden continue: clicking Continue must NOT surface as a
 # visible user message. the UI sends the plain prompt with this marker so the
 # turn pipeline can advance the plan before the model teaches the next node.
-HIDDEN_CONTINUE_PROMPT = "[continue-lesson]"
-# server-side pass bar for the final quiz: below this the session drops into
-# remediate and the verdict is not success. simple majority is not mastery.
-FINAL_QUIZ_PASS_FRACTION = 0.7
+# R-01: CONTINUE_MARKER / FINAL_QUIZ_PASS_FRACTION come from the single-source
+# module; the duplicate local definitions were deleted here.
+HIDDEN_CONTINUE_PROMPT = CONTINUE_MARKER
 
 # Bound on the conversation-arc digest (PERF-03): the full-history reload grew
 # linearly per turn, so prompt cost was quadratic over a long session and
@@ -657,7 +657,7 @@ class TurnMixin:
                         {
                             "id": "continue",
                             "label": "Continue",
-                            "prompt": "[continue-lesson]",
+                            "prompt": CONTINUE_MARKER,
                         }
                     ]
                 # If the model ran tools but never produced a closing reply (a

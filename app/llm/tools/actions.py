@@ -7,6 +7,7 @@ from app.errors import ModelOutputError
 from app.llm.messages import make_system_prompt
 from app.llm.structured_outputs import parse_exact_json, validate_output
 from app.llm.tools.schemas import _KINDS, _SCHEMA_HINTS, _WEB_BLOCKED_TOKENS
+from app.services.domain import Phase  # R-01 canonical phase values
 
 _KNOWN_ERROR_CODES = frozenset(
     """empty_text empty_output duplicate_options correct_index_out_of_range quiz_count
@@ -194,7 +195,7 @@ async def _run_probe(arguments: dict, ctx) -> dict:
         for question in result.get("questions") or []
     ]
     return {
-        "phase": "probe",
+        "phase": Phase.PROBE,
         "count": len(questions),
         "questions": questions,
         "grading_hint": (
@@ -284,7 +285,7 @@ async def _run_final_quiz(arguments: dict, ctx) -> dict:
         for question in result.get("questions") or []
     ]
     return {
-        "phase": "final_quiz",
+        "phase": Phase.FINAL_QUIZ,
         "count": len(questions),
         "questions": questions,
         "grading_hint": (
