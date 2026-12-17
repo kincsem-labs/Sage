@@ -152,13 +152,13 @@ def test_generate_check_grounds_retrieval_on_current_node(conn, settings, fake_l
     asyncio.run(PlansService(conn, settings).generate_plan(session.id, fake_llm))
     PlansService(conn, settings).approve(session.id)
     seen_queries: list[str] = []
-    original_select = SessionService._select_chunks
+    original_select = SessionService.select_chunks_for
 
     def spy_select(self, sess, user_text):
         seen_queries.append(user_text)
         return original_select(self, sess, user_text)
 
-    monkeypatch.setattr(SessionService, "_select_chunks", spy_select)
+    monkeypatch.setattr(SessionService, "select_chunks_for", spy_select)
     fake_llm.complete_json_responses = [
         json.dumps(
             [

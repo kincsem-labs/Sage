@@ -97,13 +97,13 @@ class LearningService:
         if existing:
             return {"session": session.model_dump(), "questions": existing}
         self._delete_pending_questions(session_id, QuestionKind.PROBE)
-        chunks = self.sessions._select_chunks(session, "adaptive probe questions")
+        chunks = self.sessions.select_chunks_for(session, "adaptive probe questions")
         count = self._adaptive_question_count(session_id, session.goal, probe=True)
         questions = await request_questions(
             llm,
             session=session.model_dump(),
             chunks=chunks,
-            mastery_summary=self.sessions._mastery_summary(session_id),
+            mastery_summary=self.sessions.mastery_summary(session_id),
             mode=session.grounding_mode,
             count=count,
             focus=session.goal,
@@ -141,13 +141,13 @@ class LearningService:
         ).fetchall()
         topics = [row["title"] for row in nodes]
         focus = "; ".join(topics) if topics else session.goal
-        chunks = self.sessions._select_chunks(session, "final quiz questions")
+        chunks = self.sessions.select_chunks_for(session, "final quiz questions")
         count = min(5, max(2, len(topics) or 3))
         generated = await request_questions(
             llm,
             session=session.model_dump(),
             chunks=chunks,
-            mastery_summary=self.sessions._mastery_summary(session_id),
+            mastery_summary=self.sessions.mastery_summary(session_id),
             mode=session.grounding_mode,
             count=count,
             focus=focus,
@@ -209,13 +209,13 @@ class LearningService:
         topic = self._current_node_title(session) or session.goal
         # retrieval leans on the node title so check chunks stay on the
         # topic just taught instead of reaching ahead into later nodes
-        chunks = self.sessions._select_chunks(session, f"check question on {topic}")
+        chunks = self.sessions.select_chunks_for(session, f"check question on {topic}")
         count = self._adaptive_question_count(session_id, topic)
         questions = await request_questions(
             llm,
             session=session.model_dump(),
             chunks=chunks,
-            mastery_summary=self.sessions._mastery_summary(session_id),
+            mastery_summary=self.sessions.mastery_summary(session_id),
             mode=session.grounding_mode,
             count=count,
             focus=topic,
@@ -246,12 +246,12 @@ class LearningService:
         """
         session = self.sessions.get(session_id)
         topic = self._current_node_title(session) or session.goal
-        chunks = self.sessions._select_chunks(session, "learner questions review")
+        chunks = self.sessions.select_chunks_for(session, "learner questions review")
         review = await request_learner_review(
             llm,
             session=session.model_dump(),
             chunks=chunks,
-            mastery_summary=self.sessions._mastery_summary(session_id),
+            mastery_summary=self.sessions.mastery_summary(session_id),
             mode=session.grounding_mode,
             questions=questions,
             topic=topic,

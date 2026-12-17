@@ -407,16 +407,16 @@ class SessionService(TurnMixin):
         all_chunks = self.files.get_chunks_for_files(ready_ids)
         return bound_retrieval_candidates(all_chunks), ready_ids
 
-    def _select_chunks_memo_key(
+    def select_chunks_for_memo_key(
         self, chunks: list[dict], session: Session, user_text: str
     ) -> tuple:
         fingerprint = _corpus_fingerprint(chunks)
         query = f"{session.goal}\n{user_text}"
         return (fingerprint, self.settings.context_chunk_budget, query)
 
-    def _select_chunks(self, session: Session, user_text: str) -> list[dict]:
+    def select_chunks_for(self, session: Session, user_text: str) -> list[dict]:
         candidates, _ready_ids = self._prepare_candidates(session)
-        key = self._select_chunks_memo_key(candidates, session, user_text)
+        key = self.select_chunks_for_memo_key(candidates, session, user_text)
         memo = get_selection_memo()
         hit = memo.get(key)
         if hit is not None:
@@ -428,17 +428,17 @@ class SessionService(TurnMixin):
         memo.put(key, selected)
         return list(selected)
 
-    async def _select_chunks_async(
+    async def select_chunks_for_async(
         self, session: Session, user_text: str
     ) -> list[dict]:
         """Async selection path used by the live turn pipeline.
 
-        Same corpus load, cap, and memoization as ``_select_chunks``; only the
+        Same corpus load, cap, and memoization as ``select_chunks_for``; only the
         embedding round-trip differs (runs on a worker thread via
         ``async_select_hybrid`` so the event loop keeps serving other streams).
         """
         candidates, _ready_ids = self._prepare_candidates(session)
-        key = self._select_chunks_memo_key(candidates, session, user_text)
+        key = self.select_chunks_for_memo_key(candidates, session, user_text)
         memo = get_selection_memo()
         hit = memo.get(key)
         if hit is not None:
@@ -448,7 +448,7 @@ class SessionService(TurnMixin):
         memo.put(key, selected)
         return list(selected)
 
-    def _mastery_summary(self, session_id: str) -> str:
+    def mastery_summary(self, session_id: str) -> str:
         return summarize_mastery(self.conn, session_id)
 
     def save_partial_marker(
