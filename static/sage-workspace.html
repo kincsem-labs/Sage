@@ -1931,6 +1931,15 @@ async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
     setTurnStatus('');
     return data;
   } catch (e) {
+    if (controller.signal.aborted) {
+      const message = 'Sage took too long to finish generating that artifact. Please try again.';
+      setComposerError(message);
+      if (kind === ARTIFACT_KIND.DIAGRAM) {
+        appendErrorArtifact(kind, 'Diagram unavailable', message);
+      }
+      setTurnStatus('');
+      return null;
+    }
     setComposerError('Connection error. Please try again.');
     setTurnStatus('');
     return null;
