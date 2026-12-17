@@ -10,6 +10,7 @@ from app.llm.structured import provider_error_from_text
 from app.services.sessions import SessionService, plan_node_dict, question_dict
 from app.util import new_id, utc_now
 from app.services.domain import IDK_OPTION  # R-01 canonical
+from app.services.questions import QuestionStore
 
 # Checks are the mid-lesson loop: the server fires a check card after each
 # taught node (see turn.py), and a correct grade advances the plan while a
@@ -43,6 +44,8 @@ _LADDER_INSTRUCTIONS = {
 class TeachService:
     def __init__(self, conn: sqlite3.Connection, settings: Settings) -> None:
         self.conn = conn
+        # R-07 slice A: quiz_questions SQL owned by QuestionStore.
+        self.qstore = QuestionStore(conn)
         self.settings = settings
         self.sessions = SessionService(conn, settings)
 
@@ -300,10 +303,7 @@ class TeachService:
         return {"session": self.sessions.get(session_id).model_dump()}
 
     def _fetch_question(self, session_id: str, question_id: str) -> dict:
-        row = self.conn.execute(
-            "SELECT * FROM quiz_questions WHERE id = ? AND session_id = ?",
-            (question_id, session_id),
-        ).fetchone()
+        row = self.qstore.fetch(session_id, question_id)
         if row is None:
             raise NotFoundError("question", question_id)
-        return dict(row)
+        return row

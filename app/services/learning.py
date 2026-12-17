@@ -12,6 +12,7 @@ from app.llm.notes import request_notes_questions
 from app.llm.structured import request_learner_review, request_questions
 from app.models import QuizQuestionInput, Session
 from app.services import mastery
+from app.services.questions import QuestionStore
 from app.services.domain import (  # R-01 single-sourcing; also serves as re-export surface
     FINAL_QUIZ_PASS_FRACTION,
     IDK_OPTION,
@@ -56,6 +57,8 @@ class LearningService:
         self.settings = settings
         self.sessions = SessionService(conn, settings)
         self.teach = TeachService(conn, settings)
+        # R-07 slice A: single owner for quiz_questions SQL (was scattered privates).
+        self.qstore = QuestionStore(conn)
 
     def _adaptive_question_count(
         self, session_id: str, topic: str, *, probe: bool = False
@@ -329,13 +332,10 @@ class LearningService:
                 f"confidence must be one of {sorted(mastery.CONFIDENCE_LEVELS)}"
             )
         self.sessions.get(session_id)
-        row = self.conn.execute(
-            "SELECT * FROM quiz_questions WHERE id = ? AND session_id = ?",
-            (question_id, session_id),
-        ).fetchone()
+        row = self.qstore.fetch(session_id, question_id)
         if row is None:
             raise NotFoundError("question", question_id)
-        question = dict(row)
+        question = row
         if question["kind"] not in ("probe", "check", "notes", "final"):
             raise ValueError(f"question kind {question['kind']!r} cannot be answered")
         if question["status"] == "skipped":
@@ -391,14 +391,11 @@ class LearningService:
         )
         self.conn.commit()
         if claimed.rowcount == 0:
-            fresh = self.conn.execute(
-                "SELECT * FROM quiz_questions WHERE id = ? AND session_id = ?",
-                (question_id, session_id),
-            ).fetchone()
+            fresh = self.qstore.fetch(session_id, question_id)
             if fresh is None:
                 raise NotFoundError("question", question_id)
             return self._answer_response(
-                session_id, dict(fresh), dict(fresh)["outcome"]
+                session_id, fresh, fresh["outcome"]
             )
 
         question.update(
@@ -547,38 +544,16 @@ class LearningService:
         }
 
     def _pending_questions(self, session_id: str, kind: str) -> list[dict]:
-        rows = rows_to_dicts(
-            self.conn.execute(
-                "SELECT * FROM quiz_questions WHERE session_id = ? AND kind = ? AND status = 'pending' "
-                "ORDER BY created_at, rowid",
-                (session_id, kind),
-            )
-        )
-        return [question_dict(row) for row in rows]
+        return self.qstore.pending(session_id, kind)
 
     def _recent_question_stems(self, session_id: str, limit: int = 6) -> list[str]:
-        rows = self.conn.execute(
-            "SELECT TRIM(question) AS question FROM quiz_questions "
-            "WHERE session_id = ? AND question IS NOT NULL AND TRIM(question) != '' "
-            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
-            (session_id, limit),
-        ).fetchall()
-        return [r["question"] for r in rows if r["question"]]
+        return self.qstore.recent_stems(session_id, limit)
 
     def _delete_pending_questions(self, session_id: str, kind: str) -> None:
-        self.conn.execute(
-            "DELETE FROM quiz_questions WHERE session_id = ? AND kind = ? AND status = 'pending'",
-            (session_id, kind),
-        )
-        self.conn.commit()
+        self.qstore.delete_pending(session_id, kind)
 
     def _final_stems(self, session_id: str) -> set[str]:
-        rows = self.conn.execute(
-            "SELECT TRIM(question) AS question FROM quiz_questions "
-            "WHERE session_id = ? AND kind = 'final' AND question IS NOT NULL AND TRIM(question) != ''",
-            (session_id,),
-        ).fetchall()
-        return {_norm_stem(r["question"]) for r in rows if r["question"]}
+        return {_norm_stem(s) for s in self.qstore.final_stems_raw(session_id)}
 
     def _notes_seed_chunks(self, session: Session, subject: str | None) -> list[dict]:
         ready_ids = self.sessions.files.get_ready_file_ids(session.file_ids)
@@ -598,27 +573,7 @@ class LearningService:
         question: QuizQuestionInput,
         source_ref: str | None = None,
     ) -> str:
-        question_id = new_id()
-        now = utc_now()
-        options = list(question.options) + [IDK_OPTION]
-        self.conn.execute(
-            "INSERT INTO quiz_questions (id, session_id, kind, topic, difficulty, question, options_json, correct_index, explanation, source_ref, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
-            (
-                question_id,
-                session_id,
-                kind,
-                question.topic,
-                question.difficulty,
-                question.question,
-                json.dumps(options),
-                question.correct_index,
-                question.explanation,
-                source_ref,
-                now,
-            ),
-        )
-        self.conn.commit()
-        return question_id
+        return self.qstore.insert(session_id, kind, question, source_ref)
 
     def _current_node_title(self, session: Session) -> str | None:
         node_id = session.current_node_id
