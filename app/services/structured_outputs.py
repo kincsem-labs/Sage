@@ -43,7 +43,7 @@ class StructuredOutputService:
 
     async def generate(self, session_id: str, request: StructuredOutputRequest, llm):
         session = self.sessions.get(session_id)
-        chunks = self.sessions._select_chunks(session, request.prompt)
+        chunks = self.sessions.select_chunks_for(session, request.prompt)
         if session.grounding_mode == "strict" and not chunks:
             error = ModelOutputError(
                 "No source material is available to answer from in strict mode.",
@@ -71,7 +71,7 @@ class StructuredOutputService:
             session.model_dump(),
             self._prompt(request),
             chunks,
-            self.sessions._mastery_summary(session_id),
+            self.sessions.mastery_summary(session_id),
             session.grounding_mode,
             web_results=web_results,
             lightweight=self.sessions.settings.lightweight,

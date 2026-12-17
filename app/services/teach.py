@@ -190,7 +190,7 @@ class TeachService:
                 "content": make_system_prompt(
                     session.model_dump(),
                     session.grounding_mode,
-                    self.sessions._mastery_summary(session_id),
+                    self.sessions.mastery_summary(session_id),
                     lightweight=self.settings.lightweight,
                 ),
             },

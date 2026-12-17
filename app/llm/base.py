@@ -47,9 +47,6 @@ class LLMMessage:
     tool_call_id: str | None = None
     tool_name: str | None = None
 
-    def is_tool_result(self) -> bool:
-        return self.role == "tool"
-
 
 @dataclass
 class ToolSchema:
@@ -81,40 +78,6 @@ class LLMUsage:
             return None
         return round(self.prompt_eval_count / (self.prompt_eval_duration_ns / 1_000_000_000), 2)
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "model": self.model,
-            "total_duration_ns": self.total_duration_ns,
-            "load_duration_ns": self.load_duration_ns,
-            "prompt_eval_count": self.prompt_eval_count,
-            "prompt_eval_duration_ns": self.prompt_eval_duration_ns,
-            "eval_count": self.eval_count,
-            "eval_duration_ns": self.eval_duration_ns,
-            "output_tokens_per_sec": self.output_tokens_per_sec,
-            "prompt_tokens_per_sec": self.prompt_tokens_per_sec,
-            "logprobs": self.logprobs,
-        }
-
-    @classmethod
-    def aggregate(cls, usages: list["LLMUsage"]) -> "LLMUsage":
-        values = [usage for usage in usages if usage is not None]
-        return cls(
-            model=next((usage.model for usage in reversed(values) if usage.model), None),
-            total_duration_ns=_sum_usage(values, "total_duration_ns"),
-            load_duration_ns=_sum_usage(values, "load_duration_ns"),
-            prompt_eval_count=_sum_usage(values, "prompt_eval_count"),
-            prompt_eval_duration_ns=_sum_usage(values, "prompt_eval_duration_ns"),
-            eval_count=_sum_usage(values, "eval_count"),
-            eval_duration_ns=_sum_usage(values, "eval_duration_ns"),
-            logprobs=[item for usage in values for item in usage.logprobs],
-        )
-
-
-def _sum_usage(usages: list[LLMUsage], field_name: str) -> int | None:
-    values = [getattr(usage, field_name) for usage in usages]
-    numeric = [int(value) for value in values if value is not None]
-    return sum(numeric) if numeric else None
-
 
 @dataclass
 class StreamChunk:
@@ -136,9 +99,6 @@ class LLMResponse:
     finish_reason: FinishReason | None = None
     done: bool = True
     usage: LLMUsage | None = None
-
-    def has_tool_calls(self) -> bool:
-        return len(self.tool_calls) > 0
 
 
 class LLMClient(ABC):
@@ -174,31 +134,3 @@ class LLMClient(ABC):
             for tool in tools
         ]
 
-    @staticmethod
-    def messages_to_dicts(messages: list[LLMMessage]) -> list[dict[str, Any]]:
-        result: list[dict[str, Any]] = []
-        for message in messages:
-            entry: dict[str, Any] = {"role": message.role}
-            if message.content:
-                entry["content"] = message.content
-            if message.thinking:
-                entry["thinking"] = message.thinking
-            if message.images:
-                entry["images"] = list(message.images)
-            if message.tool_calls:
-                entry["tool_calls"] = [
-                    {
-                        "function": {
-                            "name": call.name,
-                            "arguments": call.arguments,
-                        }
-                    }
-                    for call in message.tool_calls
-                ]
-            if message.role == "tool":
-                if message.tool_name:
-                    entry["tool_name"] = message.tool_name
-                if message.tool_call_id:
-                    entry["tool_call_id"] = message.tool_call_id
-            result.append(entry)
-        return result
