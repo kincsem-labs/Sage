@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 
@@ -35,6 +36,10 @@ try:
     from app.services.web_search import search_web
 except ImportError:
     search_web = None
+
+_GENERATION_TIMEOUT_MESSAGE = (
+    "The model took too long to respond. Please try again."
+)
 
 
 class StructuredOutputService:
@@ -77,9 +82,29 @@ class StructuredOutputService:
             lightweight=self.sessions.settings.lightweight,
         )
         validator = self._validate_mermaid if request.output_kind == "mermaid" else None
-        draft, attempts, diagram_type = await request_output(
-            llm, messages, request, semantic_validator=validator
-        )
+        budget = self.sessions.settings.artifact_timeout_seconds
+        if budget > 0:
+            try:
+                draft, attempts, diagram_type = await asyncio.wait_for(
+                    request_output(llm, messages, request, semantic_validator=validator),
+                    timeout=budget,
+                )
+            except asyncio.TimeoutError:
+                logging.getLogger(__name__).warning(
+                    "structured output generation exceeded the wall-clock "
+                    "budget (%.1fs)",
+                    budget,
+                )
+                error = ModelOutputError(
+                    _GENERATION_TIMEOUT_MESSAGE,
+                    detail={"issue_codes": ["generation_timeout"]},
+                )
+                error.retryable = True
+                raise error
+        else:
+            draft, attempts, diagram_type = await request_output(
+                llm, messages, request, semantic_validator=validator
+            )
         content, kind = await self._build_content(
             draft, request.output_kind, diagram_type
         )

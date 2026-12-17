@@ -1894,6 +1894,8 @@ function artifactErrorMessage(envelope, error_codes) {
   return 'Sage could not generate that artifact. Please try again.';
 }
 
+const ARTIFACT_REQUEST_DEADLINE_MS = 260000;
+
 async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
   if (!sessionId) {
     setComposerError('Select a session first.');
@@ -1901,11 +1903,14 @@ async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
   }
   clearComposerError();
   setTurnStatus(`generating ${kind}...`);
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), ARTIFACT_REQUEST_DEADLINE_MS);
   try {
     const res = await apiFetch(`/sessions/${sessionId}/outputs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ output_kind: kind, prompt, count }),
+      signal: controller.signal,
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -1926,9 +1931,20 @@ async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
     setTurnStatus('');
     return data;
   } catch (e) {
+    if (controller.signal.aborted) {
+      const message = 'Sage took too long to finish generating that artifact. Please try again.';
+      setComposerError(message);
+      if (kind === ARTIFACT_KIND.DIAGRAM) {
+        appendErrorArtifact(kind, 'Diagram unavailable', message);
+      }
+      setTurnStatus('');
+      return null;
+    }
     setComposerError('Connection error. Please try again.');
     setTurnStatus('');
     return null;
+  } finally {
+    clearTimeout(deadline);
   }
 }
 
