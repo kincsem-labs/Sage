@@ -18,7 +18,7 @@
   <link rel="stylesheet" href="sage.css">
   <style>
 .visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
-.topbar__title{font-family:var(--font-mono);font-size:12px;color:var(--muted);letter-spacing:0.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:38vw;margin-left:var(--space-2)}
+.topbar__title{font-family:var(--font-mono);font-size:12px;color:var(--muted);letter-spacing:0.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto;min-width:0;max-width:38vw;margin-left:var(--space-2)}
 .phase-badge{font-size:11px;font-weight:500;letter-spacing:0.05em;text-transform:uppercase;padding:3px 10px;border-radius:var(--r);background:var(--accent-dim);color:var(--accent);flex-shrink:0}
 .sidebar__close{display:none;margin:var(--space-2) var(--space-2) 0 auto;width:28px;height:28px}
 .sidebar__action{display:flex;align-items:center;gap:var(--space-2);width:100%;padding:var(--space-2) var(--space-4) var(--space-3);font-size:13px;color:var(--meta);border:none;background:none;cursor:pointer;font-family:var(--font-body);transition:color var(--dur) var(--ease)}
@@ -50,6 +50,12 @@
 .tool-status-line{font-family:var(--font-mono);font-size:11px;letter-spacing:0.05em;text-transform:uppercase;color:var(--accent);padding:var(--space-1) 0}
 .thinking-status{font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--meta);padding:var(--space-1) 0 var(--space-2)}
 .thinking-status:empty{display:none}
+/* stall honesty: gold status text + pulsing stop button while the provider is silent */
+.tool-status-line.stalled,.thinking-status.stalled{color:var(--gold)}
+#stop-btn.prominent{animation:stop-pulse 1.2s ease-in-out infinite;box-shadow:0 0 0 3px rgba(235,111,146,.35)}
+@keyframes stop-pulse{0%,100%{opacity:1}50%{opacity:.55}}
+/* queued mid-stream send indicator above the composer */
+.queued-send{font-family:var(--font-mono);font-size:11px;letter-spacing:.04em;color:var(--gold);padding:var(--space-2) var(--space-4) 0}
 
 .probe-wrap{max-width:min(920px,92%);width:100%;margin:0 auto var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-3) 0;position:relative}
 .probe-close{position:absolute;top:0;right:0;width:26px;height:26px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);color:var(--meta);font-size:16px;line-height:1;cursor:pointer;display:grid;place-items:center;z-index:2}
@@ -346,6 +352,7 @@
               <button class="input-bar__send" id="send-btn" aria-label="Send"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3 9l12-6-5 12v-6H3z" fill="currentColor"/></svg></button>
             </div>
           </div>
+          <div class="queued-send" id="queued-send" role="status" aria-live="polite" hidden></div>
           <div class="composer-error" id="composer-error" role="status" aria-live="polite" hidden></div>
           <div class="composer-toast" id="composer-toast" role="status" aria-live="polite" hidden></div>
         </div>
@@ -421,6 +428,12 @@ let sessionGoal = '';
 let currentSessionFiles = [];
 let streaming = false;
 let streamCtrl = null;
+let queued_sends = [];
+let inflight_text = '';
+let sse_last_event_at = 0;
+let stall_timer = null;
+let stall_announced = false;
+let stall_prev_status = '';
 let artifacts = [];
 let artifactCounter = 0;
 let last_math_typeset = 0;
@@ -1331,6 +1344,68 @@ function tool_status_text(ev) {
   return name ? `running ${name.replace(/_/g, ' ')}\u2026` : 'working\u2026';
 }
 
+function renderQueuedSendIndicator() {
+  const el = document.getElementById('queued-send');
+  if (!el) return;
+  if (!queued_sends.length) { el.hidden = true; el.textContent = ''; return; }
+  el.textContent = queued_sends.length === 1
+    ? 'Will send after the current reply'
+    : `${queued_sends.length} messages will send after the current reply`;
+  el.hidden = false;
+}
+function enqueueSend(text) {
+  if (!text) return;
+  // mirrors the old streaming-flag double-click guard: a resend of the message
+  // already in flight is dropped, a distinct message joins the queue
+  if (text === inflight_text) return;
+  if (queued_sends.length && queued_sends[queued_sends.length - 1] === text) return;
+  queued_sends.push(text);
+  renderQueuedSendIndicator();
+}
+async function flushQueuedSends() {
+  if (streaming || !queued_sends.length) return;
+  const next = queued_sends.shift();
+  renderQueuedSendIndicator();
+  input.value = next;
+  await sendMessage();
+}
+function stallStatusEl() {
+  return document.querySelector('#streaming-msg > .tool-status-line')
+    || document.querySelector('#typing-indicator .thinking-status');
+}
+function stallTick() {
+  if (!streaming) return;
+  const silent = Math.floor((Date.now() - sse_last_event_at) / 1000);
+  if (silent < 90) return;
+  if (!stall_announced) {
+    const el = stallStatusEl();
+    stall_prev_status = el ? (el.textContent || '') : '';
+    stall_announced = true;
+  }
+  setTurnStatus(`Still working… no response for ${silent}s`);
+  const el = stallStatusEl();
+  if (el) el.classList.add('stalled');
+  if (stopBtn) stopBtn.classList.add('prominent');
+}
+function recoverFromStall() {
+  if (!stall_announced) return;
+  stall_announced = false;
+  setTurnStatus(stall_prev_status);
+  const el = stallStatusEl();
+  if (el) el.classList.remove('stalled');
+  if (stopBtn) stopBtn.classList.remove('prominent');
+}
+function startStallWatch() {
+  stopStallWatch();
+  sse_last_event_at = Date.now();
+  stall_timer = setInterval(stallTick, 5000);
+}
+function stopStallWatch() {
+  if (stall_timer) { clearInterval(stall_timer); stall_timer = null; }
+  stall_announced = false;
+  if (stopBtn) stopBtn.classList.remove('prominent');
+}
+
 function label_for_chunk(chunk_id, chunks) {
   const match = (chunks || []).find(c => c && (c.id === chunk_id || c.chunk_id === chunk_id));
   if (!match) return `chunk ${String(chunk_id ?? '').slice(0, 8)}`;
@@ -1600,6 +1675,8 @@ function start_probe_batch(items, kind_label) {
     wrap.insertBefore(card, actions);
     box.scrollTop = box.scrollHeight;
     show_card(card);
+    // new cards can land off-screen on short viewports; ease them into view
+    try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
     render_math(false);
   };
 
@@ -1781,7 +1858,16 @@ function stripAllQuestions(text, quiz) {
 
 async function sendMessage() {
   const text = input.value.trim();
-  if (!text || streaming) return;
+  if (!text) return;
+  if (streaming) {
+    // mid-stream sends queue instead of being silently swallowed; they
+    // auto-send when the current turn finalizes (see flushQueuedSends)
+    enqueueSend(text);
+    input.value = '';
+    input.style.height = 'auto';
+    return;
+  }
+  inflight_text = text;
   input.value = '';
   input.style.height = 'auto';
 
@@ -1799,6 +1885,7 @@ async function sendMessage() {
     } catch (e) {
       setComposerError('Could not create a session. Please try again.');
       setTimeout(() => { clearComposerError(); }, 3000);
+      inflight_text = '';
       input.value = text;
       return;
     }
@@ -1816,6 +1903,7 @@ async function sendMessage() {
   let stream_done = false;
   let was_aborted = false;
   let done_error_message = null;
+  let sse_error_surfaced = false;
   let done_actions = [];
   let done_web_sources = [];
   let meta_chunks = [];
@@ -1830,6 +1918,7 @@ async function sendMessage() {
 
   const ctrl = new AbortController();
   streamCtrl = ctrl;
+  startStallWatch();
 
   try {
   const res = await apiFetch(`/sessions/${sessionId}/turns`, {
@@ -1846,6 +1935,9 @@ async function sendMessage() {
       if (!line.startsWith('data:')) return;
       try {
         const ev = JSON.parse(line.slice(5).trim());
+        // any real event (heartbeats excluded) proves the provider is alive
+        sse_last_event_at = Date.now();
+        recoverFromStall();
         if (ev.type === 'delta') {
           if (!bubble_started) {
             removeTypingIndicator(); bubble = addStreamingMessage(); bubble_started = true;
@@ -1934,6 +2026,15 @@ async function sendMessage() {
         } else if (ev.type === 'error') {
           stream_done = true;
           done_error_message = ev.message || 'Generation failed';
+          // surface provider errors in the transcript immediately instead of
+          // waiting for the finalize block (which drops them whenever prose
+          // was already streamed)
+          sse_error_surfaced = true;
+          const err_el = document.createElement('div');
+          err_el.className = 'msg msg--assistant';
+          err_el.innerHTML = `<div class="msg__role">Sage</div><div class="msg__bubble"><span style="color:var(--love)">${esc(`Error: ${done_error_message}`)}</span></div>`;
+          box.appendChild(err_el);
+          box.scrollTop = box.scrollHeight;
         }
       } catch (_) {}
     };
@@ -1980,6 +2081,8 @@ async function sendMessage() {
 
   streaming = false;
   streamCtrl = null;
+  inflight_text = '';
+  stopStallWatch();
   sendBtn.style.display = '';
   if (stopBtn) stopBtn.style.display = 'none';
   document.getElementById('attach-btn').style.display = '';
@@ -2001,7 +2104,7 @@ async function sendMessage() {
     fullText = dedupeQuestionText(fullText);
     assistant_msg = addMessage('assistant', fullText, { no_word_anim: already_rendered });
   } else if (was_aborted) {
-  } else if (done_error_message) {
+  } else if (done_error_message && !sse_error_surfaced) {
     assistant_msg = addMessage('assistant', esc(`Error: ${done_error_message}`));
   } else if (pendingCards.length || pendingReviewCards.length || pendingFigures.length || (Array.isArray(done_actions) && done_actions.length) || (Array.isArray(done_web_sources) && done_web_sources.length)) {
     // server-only turns (hidden continue, tool-only probe rounds) legitimately
@@ -2053,6 +2156,8 @@ async function sendMessage() {
   if (sessionId && first_turn) { apiFetch(`/sessions/${sessionId}/title`, { method: 'POST' }).then(loadSessionList_safe).catch(() => {}); }
   // Sync sidebar plan checklist + completion UI with the server after every turn
   refreshSessionUI();
+  // anything typed mid-stream goes out now that the turn is over
+  await flushQueuedSends();
 }
 
 /* Pull latest session state and sync phase badge, plan checklist and completion UI */
@@ -2162,6 +2267,8 @@ function startReviewBatch(items, marker) {
     wrap.insertBefore(card, actions);
     box.scrollTop = box.scrollHeight;
     show_card(card);
+    // new cards can land off-screen on short viewports; ease them into view
+    try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
   };
 
   const submit = () => {
@@ -2403,6 +2510,9 @@ input?.addEventListener('input', () => { input.style.height = 'auto'; input.styl
 async function loadSession(id) {
   try {
     completionDismissed = false;
+    // switching sessions drops any queued mid-stream sends: they belonged to
+    // the previous session's conversation
+    if (queued_sends.length) { queued_sends = []; renderQueuedSendIndicator(); }
     const res = await apiFetch(`/sessions/${id}`);
     const data = await res.json();
     const sess = data.session || data;
@@ -2498,6 +2608,8 @@ function applyLiveGrade(grade) {
   }
   card.querySelector('.artifact-card__content').appendChild(label);
   render_math(false);
+  // the grade outcome may extend the card below the fold; keep it visible
+  try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
 }
 
 // chosen answer pre-selected and its outcome, so the clickable buttons a learner
