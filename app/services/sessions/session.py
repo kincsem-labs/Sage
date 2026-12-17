@@ -396,16 +396,15 @@ class SessionService(TurnMixin):
             except Exception:
                 return []
 
-    def _prepare_candidates(self, session: Session) -> tuple[list[dict], list[str]]:
+    def _prepare_candidates(self, session: Session) -> list[dict]:
         """Load the session's ready+paired corpus, capped for ranking.
 
-        Returns ``(capped_chunks, ready_ids)``. The cap is deterministic and a
-        no-op for corpora within RETRIEVAL_MAX_CANDIDATES.
+        The cap is deterministic and a no-op for corpora within
+        RETRIEVAL_MAX_CANDIDATES. (Both callers dropped the ready-ids half;
+        the chain itself now lives in FileService.chunks_for_session.)
         """
-        ready_ids = self.files.get_ready_file_ids(session.file_ids)
-        ready_ids = self.files.expand_pairings(ready_ids)
-        all_chunks = self.files.get_chunks_for_files(ready_ids)
-        return bound_retrieval_candidates(all_chunks), ready_ids
+        all_chunks = self.files.chunks_for_session(session.file_ids)
+        return bound_retrieval_candidates(all_chunks)
 
     def select_chunks_for_memo_key(
         self, chunks: list[dict], session: Session, user_text: str
@@ -415,7 +414,7 @@ class SessionService(TurnMixin):
         return (fingerprint, self.settings.context_chunk_budget, query)
 
     def select_chunks_for(self, session: Session, user_text: str) -> list[dict]:
-        candidates, _ready_ids = self._prepare_candidates(session)
+        candidates = self._prepare_candidates(session)
         key = self.select_chunks_for_memo_key(candidates, session, user_text)
         memo = get_selection_memo()
         hit = memo.get(key)
@@ -437,7 +436,7 @@ class SessionService(TurnMixin):
         embedding round-trip differs (runs on a worker thread via
         ``async_select_hybrid`` so the event loop keeps serving other streams).
         """
-        candidates, _ready_ids = self._prepare_candidates(session)
+        candidates = self._prepare_candidates(session)
         key = self.select_chunks_for_memo_key(candidates, session, user_text)
         memo = get_selection_memo()
         hit = memo.get(key)

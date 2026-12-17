@@ -556,9 +556,7 @@ class LearningService:
         return {_norm_stem(s) for s in self.qstore.final_stems_raw(session_id)}
 
     def _notes_seed_chunks(self, session: Session, subject: str | None) -> list[dict]:
-        ready_ids = self.sessions.files.get_ready_file_ids(session.file_ids)
-        ready_ids = self.sessions.files.expand_pairings(ready_ids)
-        chunks = self.sessions.files.get_chunks_for_files(ready_ids)
+        chunks = self.sessions.files.chunks_for_session(session.file_ids)
         return [
             chunk
             for chunk in chunks

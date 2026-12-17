@@ -396,6 +396,17 @@ class FileService:
         ).fetchall()
         return [r["id"] for r in rows]
 
+    def chunks_for_session(self, file_ids: list[str]) -> list[dict]:
+        """The session corpus in one call: ready files, pair-expanded, chunked.
+
+        Folds the get_ready_file_ids → expand_pairings → get_chunks_for_files
+        chain that every caller needs verbatim (was duplicated in learning.py
+        and sessions/session.py). Order is identical to the inline chain.
+        """
+        ready_ids = self.get_ready_file_ids(file_ids)
+        ready_ids = self.expand_pairings(ready_ids)
+        return self.get_chunks_for_files(ready_ids)
+
     def get_chunks_for_files(self, file_ids: list[str]) -> list[dict]:
         if not file_ids:
             return []
