@@ -56,6 +56,16 @@ async def health(
     dependency_errors = audit_dependencies()
     model_configured = not problems
 
+    # QA-L3a: surface semantic-retrieval degradation without flipping status.
+    # Probe ONLY once retrieval itself has tried and failed (the shared
+    # EmbedFallback breaker latch): a deployment that never exercised
+    # embeddings must not get a warning it did not earn. The probe runs after
+    # quick_probe and off-loop; its result never mutates retrieval behavior.
+    warnings: list[str] = []
+    embed_warning = await _embed_degradation_warning(settings)
+    if embed_warning:
+        warnings.append(embed_warning)
+
     if problems:
         status = "error"
     elif endpoint_reachable is False or dependency_errors:
@@ -69,5 +79,27 @@ async def health(
         endpoint_reachable=endpoint_reachable,
         dependency_errors=dependency_errors,
         problems=problems,
+        warnings=warnings,
         checked_at=utc_now(),
     )
+
+
+async def _embed_degradation_warning(settings: Settings) -> str:
+    """Operator-facing line when the embedding rescue pass is down.
+
+    Returns "" unless the process-wide EmbedFallback breaker already latched
+    OFF from a real retrieval attempt -- so no probe spam on deployments that
+    never use semantic retrieval -- in which case an active probe classifies
+    the failure (404 vs unreachable). Never raises: health must stay alive.
+    """
+    try:
+        from app.services.embed_retrieval import get_embed_fallback
+
+        fallback = get_embed_fallback(settings)
+        if fallback._available is not False:
+            return ""
+        ok, detail = await fallback.probe()
+        return detail if not ok else ""
+    except Exception:  # noqa: BLE001 - observability must never break health
+        logging.getLogger(__name__).debug("embed probe failed", exc_info=True)
+        return ""
