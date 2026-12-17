@@ -243,6 +243,20 @@
 .artifact-card[data-kind="quiz"]{opacity:0;transform:translateY(8px)}
 .artifact-card[data-kind="quiz"].visible{animation:artifactReveal 500ms var(--ease) forwards}
 @keyframes artifactReveal{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+/* Fresh-figure staged reveal: the COMPLETED artifact fades in as a unit —
+   card rises, header settles, drawing surfaces. No skeleton placeholders and
+   no fabricated partial geometry (the figure only exists server-side at
+   tool_result time). Class-gated: without .fig-mounted nothing animates and
+   the card is simply visible, so a missed JS hook can never hide content.
+   prefers-reduced-motion disables every animation here outright. */
+@keyframes figReveal{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes figPartIn{from{opacity:0}to{opacity:1}}
+.figure-wrap .artifact-card.fig-mounted{animation:figReveal 480ms var(--ease)}
+.figure-wrap .artifact-card.fig-mounted .artifact-card__header{animation:figPartIn 300ms var(--ease) 140ms both}
+.figure-wrap .artifact-card.fig-mounted .artifact-card__figure{animation:figPartIn 460ms var(--ease) 240ms both}
+@media (prefers-reduced-motion: reduce){
+  .figure-wrap .artifact-card.fig-mounted,.figure-wrap .artifact-card.fig-mounted .artifact-card__header,.figure-wrap .artifact-card.fig-mounted .artifact-card__figure{animation:none}
+}
 @keyframes sageOptSlide{to{opacity:1;transform:translateX(0)}}
 .artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option{opacity:0;transform:translateX(12px);animation:sageOptSlide 350ms var(--ease) forwards}
 .artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option:nth-child(1){animation-delay:1100ms}
@@ -1437,7 +1451,10 @@ function stopStallWatch() {
    it is rendered via textContent ONLY (never innerHTML — XSS gate), raw
    JSON/tool-internals are stripped, and the visible window is tail-capped.
    Collapsed by default; auto-expands on ~20s of thinking silence or >400
-   accumulated chars; collapses again when the answer starts streaming. */
+   accumulated chars; collapses again when the answer starts streaming.
+   Latency contract: EVERY thinking frame lands in the strip immediately —
+   no client-side batching, throttling or sentence-boundary buffering
+   (granularity is whatever the provider emits; verified passthrough). */
 function think_sanitize(raw) {
   let t = String(raw == null ? '' : raw);
   t = t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');                       // control chars
@@ -2038,6 +2055,7 @@ async function sendMessage() {
   pendingReviewCards = [];     // fresh review-card queue per turn
   pendingFigures = [];         // fresh figure queue per turn
   think_turn_end();            // fresh thinking-strip state per turn
+  live_title_seen = false;     // fresh title-frame tracking per turn
   streaming = true;
   sendBtn.style.display = 'none';
   if (stopBtn) stopBtn.style.display = 'grid';
@@ -2046,6 +2064,34 @@ async function sendMessage() {
   const ctrl = new AbortController();
   streamCtrl = ctrl;
   startStallWatch();
+
+  /* Delta repaint coalescing. Re-parsing markdown + sanitizing per token is
+     wasted work on fast streams: the FIRST delta paints immediately (the
+     bubble must feel instant), later deltas within the same ~100ms window
+     collapse into one trailing repaint. Terminal paths (done/error/abort/
+     buffered_text/reset) cancel the pending timer; the finalize block below
+     still renders the exact final text once more, so nothing is lost. */
+  const DELTA_PAINT_MS = 100;
+  let delta_paint_timer = null;
+  let delta_paint_first = true;
+  const paint_stream_bubble = () => {
+    if (!bubble || !streaming) return;   // never resurrect a finished/aborted turn
+    // convert inline [cit:...] markers to chips live, not only on the final
+    // message, so raw citation tags never flash during streaming
+    const cit_live = render_inline_citations(fullText);
+    let live_md = renderMd(cit_live.out);
+    cit_live.chips.forEach((chip, i) => { live_md = live_md.split(`@@CIT${i}@@`).join(chip); });
+    bubble.innerHTML = sanitize_html(live_md);
+    render_math(false);
+    box.scrollTop = box.scrollHeight;
+  };
+  const schedule_delta_paint = () => {
+    if (delta_paint_timer) return;
+    delta_paint_timer = setTimeout(() => { delta_paint_timer = null; paint_stream_bubble(); }, DELTA_PAINT_MS);
+  };
+  const cancel_delta_paint = () => {
+    if (delta_paint_timer) { clearTimeout(delta_paint_timer); delta_paint_timer = null; }
+  };
 
   try {
   const res = await apiFetch(`/sessions/${sessionId}/turns`, {
@@ -2075,18 +2121,17 @@ async function sendMessage() {
             think_answer_started();
           }
           fullText += ev.delta || '';
-          // convert inline [cit:...] markers to chips live, not only on the final
-          // message, so raw citation tags never flash during streaming
-          const cit_live = render_inline_citations(fullText);
-          let live_md = renderMd(cit_live.out);
-          cit_live.chips.forEach((chip, i) => { live_md = live_md.split(`@@CIT${i}@@`).join(chip); });
-          bubble.innerHTML = sanitize_html(live_md);
-          render_math(false);
-          box.scrollTop = box.scrollHeight;
+          // Repaint policy: first token paints instantly (streaming must feel
+          // immediate), subsequent tokens coalesce onto the ~100ms trailing
+          // timer. The finalize block below is always the final clean render.
+          if (delta_paint_first) { delta_paint_first = false; paint_stream_bubble(); }
+          else schedule_delta_paint();
         } else if (ev.type === 'reset') {
           // upstream retried after a stall; drop the partial text so the
           // regenerated answer doesn't get concatenated onto attempt 1
           fullText = '';
+          cancel_delta_paint();
+          delta_paint_first = true;
           if (bubble_started) { bubble.innerHTML = ''; }
         } else if (ev.type === 'meta') {
           meta_chunks = Array.isArray(ev.chunks) ? ev.chunks : [];
@@ -2094,6 +2139,11 @@ async function sendMessage() {
         } else if (ev.type === 'citation') {
           const cid = ev.chunk_id !== undefined ? ev.chunk_id : ev.id;
           if (cid !== undefined && cid !== null && !citation_ids.some(existing => existing === cid)) citation_ids.push(cid);
+        } else if (ev.type === 'title') {
+          // Session title generated mid-turn: push it into the topbar and the
+          // ACTIVE sidebar row live, no reload/navigation. Older backends never
+          // send this frame; the turn-done fallback below covers them.
+          applyLiveTitle(ev.title);
         } else if (ev.type === 'thinking') {
           // Reasoning feeds the collapsible subtext strip (collapsed by default,
           // auto-expands on long silence/length, textContent-only rendering).
@@ -2143,6 +2193,7 @@ async function sendMessage() {
           // polished word-entrance on the persisted message still plays below.
           const text = String(ev.text || '');
           if (text) {
+            cancel_delta_paint();   // defensive: buffered mode never mixes with delta paints
             if (!bubble_started) { removeTypingIndicator(); bubble = addStreamingMessage(); bubble_started = true; think_answer_started(); }
             fullText = dedupeQuestionText(text);   // drop the check question restated in prose
             bubble.innerHTML = sanitize_html(renderMd(fullText));
@@ -2196,6 +2247,7 @@ async function sendMessage() {
     if (buf.trim()) consume_line(buf);
   } catch (e) {
     was_aborted = e.name === 'AbortError';
+    cancel_delta_paint();
     if (!was_aborted) {
       // watchdog or network failure: kill the underlying fetch so the server
       // sees the disconnect and cancels its generation instead of running on
@@ -2208,6 +2260,7 @@ async function sendMessage() {
 
   // Buffered reply was already rendered in full above; the polished .word
   // entrance on the final message plays once we swap it in below.
+  cancel_delta_paint();   // the persisted-message swap below is the final render
 
   streaming = false;
   streamCtrl = null;
@@ -2267,6 +2320,10 @@ async function sendMessage() {
       const wrap = document.createElement('div');
       wrap.className = 'probe-wrap figure-wrap';
       const card = buildFigureCard({ content: { title, html } }, { number: figs.indexOf(html) + 1 });
+      // staged reveal on mount: card rises, header settles, finished drawing
+      // surfaces. Class set BEFORE insertion so the reveal starts at first
+      // paint; CSS-only, skipped entirely under prefers-reduced-motion.
+      card.classList.add('fig-mounted');
       wrap.appendChild(card);
       box.appendChild(wrap);
     });
@@ -2283,7 +2340,8 @@ async function sendMessage() {
     pending_probe_reply = null;
     queue_probe_reply(reply);
   }
-  if (sessionId && first_turn) { apiFetch(`/sessions/${sessionId}/title`, { method: 'POST' }).then(loadSessionList_safe).catch(() => {}); }
+  if (sessionId && first_turn) { apiFetch(`/sessions/${sessionId}/title`, { method: 'POST' }).then(loadSessionsListKeepingLiveTitle).catch(() => {}); }
+  else if (sessionId && !live_title_seen) { loadSessionsListKeepingLiveTitle(); }  // no title frame this turn (older backend): cheap sidebar refetch picks up any server-side rename
   // Sync sidebar plan checklist + completion UI with the server after every turn
   refreshSessionUI();
   // anything typed mid-stream goes out now that the turn is over
@@ -2787,6 +2845,39 @@ function render_answered_questions(questions) {
     box.appendChild(wrap);
     render_math(false);
   }
+}
+
+/* Live session-title update ({type:'title'} SSE frame). The server may name
+   the session mid-turn (title generation lands while the turn still streams);
+   pushing it into the topbar and the ACTIVE sidebar row without navigation
+   keeps the rename visible immediately. textContent only — titles are
+   server/model generated and untrusted (XSS gate). The flag lets the
+   turn-done path tell "frame handled live" from "older backend, refetch". */
+let live_title_seen = false;
+let live_title_current = '';        // last known title, survives list rebuilds
+function paint_session_title(t) {
+  const el = document.getElementById('session-title');
+  if (el) el.textContent = ' - ' + t;
+  document.title = `Sage - ${t}`;
+  const list = document.getElementById('sessions-list');
+  if (list) {
+    const row = list.querySelector('.sidebar__item.active .sidebar__item-text');
+    if (row) row.textContent = t;
+  }
+}
+function applyLiveTitle(title) {
+  const t = String(title == null ? '' : title).trim();
+  if (!t) return;
+  live_title_seen = true;
+  live_title_current = t;
+  paint_session_title(t);
+}
+/* A /sessions refetch rebuilds the sidebar from server state; a mid-flight
+   title frame can otherwise be clobbered by stale rows (first-turn POST
+   /title chains and older-backend fallbacks both refetch), so repaint the
+   last known live title once the rebuild lands. */
+function loadSessionsListKeepingLiveTitle() {
+  return loadSessionsList().then(() => { if (live_title_current) paint_session_title(live_title_current); });
 }
 
 async function loadSessionsList() {
