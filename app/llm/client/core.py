@@ -45,6 +45,12 @@ from app.llm.client.utils import (
 )
 
 logger = logging.getLogger("app")
+def _log_exc(logger, exc: BaseException, context: str) -> None:
+    """Best-effort failure breadcrumb (audit item R-10). Never raises."""
+    try:
+        logger.warning("%s: %s: %r", context, type(exc).__name__, exc)
+    except Exception:  # pragma: no cover - logging must never throw
+        pass
 
 # Stable, learner-facing messages for known upstream conditions. Raw
 # upstream error text (internal hosts, model names, status internals,
@@ -227,8 +233,8 @@ class SageOllamaClient(LLMClient):
             entry["event"].set()
             try:
                 logger.info("cancellation requested for session %s", session_id)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _log_exc(logger, _exc, 'core')
 
     @property
     def model(self) -> str:
@@ -256,16 +262,16 @@ class SageOllamaClient(LLMClient):
         except Exception as exc:
             try:
                 logger.error(f"Ollama connection check failed: type={type(exc).__name__} error={exc!r}")
-            except Exception:
-                pass
+            except Exception as _exc:
+                _log_exc(logger, _exc, 'core')
             return False
 
     async def close(self) -> None:
         for client in self._clients:
             try:
                 await client.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _log_exc(logger, _exc, 'core')
 
     # -- canonical bread API: chat_stream(LLMMessage/ToolSchema → StreamChunk) --
     def chat_stream(
@@ -602,8 +608,8 @@ class SageOllamaClient(LLMClient):
             if callable(aclose):
                 try:
                     await aclose()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _log_exc(logger, _exc, 'core')
         final_content = "".join(content_parts)
         # Leak guard on buffered text when tools present
         if tool_calls and final_content:
@@ -834,8 +840,8 @@ class SageOllamaClient(LLMClient):
                 type(exc).__name__,
                 exc,
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            _log_exc(logger, _exc, 'core')
         self._record_error_event(model, exc, images=images, tools=tools, think=think)
 
     def _configured_secrets(self) -> list[str]:
@@ -849,13 +855,13 @@ class SageOllamaClient(LLMClient):
             for entry in getattr(config, "backends", None) or []:
                 try:
                     candidates.append(entry[1])
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _log_exc(logger, _exc, 'core')
         for entry in getattr(self, "_backends", None) or []:
             try:
                 candidates.append(entry[1])
-            except Exception:
-                pass
+            except Exception as _exc:
+                _log_exc(logger, _exc, 'core')
         for value in candidates:
             if value and value not in secrets:
                 secrets.append(value)
@@ -895,8 +901,8 @@ class SageOllamaClient(LLMClient):
                 had_tools=bool(tools),
                 had_think=think,
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            _log_exc(logger, _exc, 'core')
 
     # -- Sage-compat wrappers (dict messages/tools → StreamChunk events) --
     @staticmethod

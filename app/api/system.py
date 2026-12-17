@@ -7,7 +7,17 @@ from app.config import Settings, get_app_settings, validation_problems
 from app.llm.client import LLMClient, get_llm_client
 from app.models import HealthReport
 from app.util import utc_now
+import logging
 
+logger = logging.getLogger("app")
+
+
+def _log_exc(logger, exc: BaseException, context: str) -> None:
+    """Best-effort failure breadcrumb (audit item R-10). Never raises."""
+    try:
+        logger.warning("%s: %s: %r", context, type(exc).__name__, exc)
+    except Exception:  # pragma: no cover - logging must never throw
+        pass
 router = APIRouter()
 
 AUDIT_LIBS = {"pymupdf": "pymupdf", "docx": "python-docx", "pptx": "python-pptx"}
@@ -23,8 +33,8 @@ def audit_dependencies() -> list[str]:
                 try:
                     importlib.import_module("fitz")
                     continue
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as _exc:
+                    _log_exc(logger, _exc, 'system')
             errors.append(f"{label}: {type(exc).__name__}: {exc}")
     return errors
 
