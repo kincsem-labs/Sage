@@ -11,7 +11,7 @@ from app.models import Preferences, PreferencesBody
 from app.services import mastery
 from app.util import utc_now
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 _DEFAULTS = {"depth": "standard", "pacing": "normal", "style": "analogy-first"}
 
@@ -22,7 +22,7 @@ def _row_to_preferences(row: dict | None) -> Preferences:
     return Preferences(**dict(row))
 
 
-@router.get("/api/preferences", response_model=Preferences)
+@router.get("/preferences", response_model=Preferences)
 async def get_preferences(
     conn: sqlite3.Connection = Depends(get_conn),
     settings: Settings = Depends(get_app_settings),
@@ -33,7 +33,7 @@ async def get_preferences(
     return _row_to_preferences(dict(row) if row else None)
 
 
-@router.patch("/api/preferences", response_model=Preferences)
+@router.patch("/preferences", response_model=Preferences)
 async def update_preferences(
     body: PreferencesBody,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -52,7 +52,7 @@ async def update_preferences(
     return _row_to_preferences(dict(row) if row else None)
 
 
-@router.delete("/api/preferences", status_code=204)
+@router.delete("/preferences", status_code=204)
 async def reset_preferences(
     conn: sqlite3.Connection = Depends(get_conn),
     settings: Settings = Depends(get_app_settings),
@@ -67,7 +67,7 @@ async def reset_preferences(
     return JSONResponse(status_code=204, content=None)
 
 
-@router.delete("/api/mastery", status_code=204)
+@router.delete("/mastery", status_code=204)
 async def reset_mastery(
     conn: sqlite3.Connection = Depends(get_conn),
     settings: Settings = Depends(get_app_settings),

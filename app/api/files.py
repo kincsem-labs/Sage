@@ -13,7 +13,7 @@ from app.llm.messages import format_location
 from app.models import FileRecord
 from app.services.files import FileService
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 
@@ -41,7 +41,7 @@ async def _read_capped(upload: UploadFile, limit_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-@router.post("/api/files", response_model=list[FileRecord])
+@router.post("/files", response_model=list[FileRecord])
 async def upload_files(
     files: list[UploadFile] = File(...),
     conn: sqlite3.Connection = Depends(get_conn),
@@ -65,7 +65,7 @@ async def upload_files(
     return results
 
 
-@router.get("/api/files", response_model=list[FileRecord])
+@router.get("/files", response_model=list[FileRecord])
 async def list_files(
     subject: str | None = None,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -74,7 +74,7 @@ async def list_files(
     return FileService(conn, settings).list(subject=subject)
 
 
-@router.get("/api/files/{file_id}", response_model=FileRecord)
+@router.get("/files/{file_id}", response_model=FileRecord)
 async def get_file(
     file_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -83,7 +83,7 @@ async def get_file(
     return FileService(conn, settings).get(file_id)
 
 
-@router.get("/api/files/{file_id}/content")
+@router.get("/files/{file_id}/content")
 async def get_file_content(
     file_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -92,7 +92,7 @@ async def get_file_content(
     return FileService(conn, settings).get_content(file_id)
 
 
-@router.get("/api/files/{file_id}/download")
+@router.get("/files/{file_id}/download")
 async def download_file(
     file_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -125,7 +125,7 @@ EXCERPTS_DEFAULT_PAGE = 50
 EXCERPTS_MAX_PAGE = 200
 
 
-@router.get("/api/files/{file_id}/excerpts")
+@router.get("/files/{file_id}/excerpts")
 async def get_excerpts(
     file_id: str,
     chunk: str | None = None,
@@ -223,7 +223,7 @@ async def get_excerpts(
     }
 
 
-@router.delete("/api/files/{file_id}", status_code=204)
+@router.delete("/files/{file_id}", status_code=204)
 async def delete_file(
     file_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -233,7 +233,7 @@ async def delete_file(
     return JSONResponse(status_code=204, content=None)
 
 
-@router.post("/api/files/{file_id}/retry", response_model=FileRecord)
+@router.post("/files/{file_id}/retry", response_model=FileRecord)
 async def retry_file(
     file_id: str,
     conn: sqlite3.Connection = Depends(get_conn),

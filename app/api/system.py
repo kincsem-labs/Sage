@@ -18,7 +18,7 @@ def _log_exc(logger, exc: BaseException, context: str) -> None:
         logger.warning("%s: %s: %r", context, type(exc).__name__, exc)
     except Exception:  # pragma: no cover - logging must never throw
         pass
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 AUDIT_LIBS = {"pymupdf": "pymupdf", "docx": "python-docx", "pptx": "python-pptx"}
 
@@ -39,7 +39,7 @@ def audit_dependencies() -> list[str]:
     return errors
 
 
-@router.get("/api/health", response_model=HealthReport)
+@router.get("/health", response_model=HealthReport)
 async def health(
     llm: LLMClient = Depends(get_llm_client),
     settings: Settings = Depends(get_app_settings),

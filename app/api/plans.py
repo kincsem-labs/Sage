@@ -11,10 +11,10 @@ from app.llm.client import LLMClient, get_llm_client
 from app.models import ExpandPlanBody, PlanNodeActionBody, ReorderPlanBody
 from app.services.plans import PlansService
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
-@router.post("/api/sessions/{session_id}/plan")
+@router.post("/sessions/{session_id}/plan")
 async def generate_plan(
     session_id: str,
     llm: LLMClient = Depends(get_llm_client),
@@ -25,7 +25,7 @@ async def generate_plan(
     return await PlansService(conn, settings).generate_plan(session_id, llm)
 
 
-@router.post("/api/sessions/{session_id}/plan/approve")
+@router.post("/sessions/{session_id}/plan/approve")
 async def approve_plan(
     session_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -38,7 +38,7 @@ async def approve_plan(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/plan/reorder")
+@router.post("/sessions/{session_id}/plan/reorder")
 async def reorder_plan(
     session_id: str,
     body: ReorderPlanBody,
@@ -52,7 +52,7 @@ async def reorder_plan(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/plan/skip")
+@router.post("/sessions/{session_id}/plan/skip")
 async def skip_plan_node(
     session_id: str,
     body: PlanNodeActionBody,
@@ -66,7 +66,7 @@ async def skip_plan_node(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/plan/expand")
+@router.post("/sessions/{session_id}/plan/expand")
 async def expand_plan(
     session_id: str,
     body: ExpandPlanBody,
@@ -82,7 +82,7 @@ async def expand_plan(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/plan/regenerate")
+@router.post("/sessions/{session_id}/plan/regenerate")
 async def regenerate_plan(
     session_id: str,
     llm: LLMClient = Depends(get_llm_client),
@@ -93,7 +93,7 @@ async def regenerate_plan(
     return await PlansService(conn, settings).regenerate(session_id, llm)
 
 
-@router.post("/api/sessions/{session_id}/plan/select")
+@router.post("/sessions/{session_id}/plan/select")
 async def select_plan_node(
     session_id: str,
     body: PlanNodeActionBody,

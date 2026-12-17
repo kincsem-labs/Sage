@@ -12,10 +12,10 @@ from app.models import RetryBody, TurnBody
 from app.services.sessions import SessionService
 from app.sse import sse_response
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
-@router.post("/api/sessions/{session_id}/turns")
+@router.post("/sessions/{session_id}/turns")
 async def stream_turn(
     session_id: str,
     body: TurnBody,
@@ -42,7 +42,7 @@ async def stream_turn(
     return sse_response(gen)
 
 
-@router.post("/api/sessions/{session_id}/stop")
+@router.post("/sessions/{session_id}/stop")
 async def stop_generation(
     session_id: str,
     llm: LLMClient = Depends(get_llm_client),
@@ -51,7 +51,7 @@ async def stop_generation(
     return {"ok": True}
 
 
-@router.post("/api/sessions/{session_id}/retry")
+@router.post("/sessions/{session_id}/retry")
 async def retry_turn(
     session_id: str,
     body: RetryBody,

@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 logger = logging.getLogger("app")
 
@@ -58,7 +58,7 @@ def _pull(root: Path) -> tuple[str, str]:
     return before, after
 
 
-@router.post("/api/update", response_model=UpdateResult)
+@router.post("/update", response_model=UpdateResult)
 async def update():
     root = _repo_root()
     if root is None:

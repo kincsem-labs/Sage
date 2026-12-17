@@ -24,7 +24,7 @@ def _log_exc(logger, exc: BaseException, context: str) -> None:
         logger.warning("%s: %s: %r", context, type(exc).__name__, exc)
     except Exception:  # pragma: no cover - logging must never throw
         pass
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
 class SelectFilesBody(BaseModel):
@@ -35,7 +35,7 @@ class PatchSessionBody(BaseModel):
     grounding_mode: GroundingMode
 
 
-@router.post("/api/sessions", response_model=Session)
+@router.post("/sessions", response_model=Session)
 async def create_session(
     body: SessionCreate,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -46,7 +46,7 @@ async def create_session(
     )
 
 
-@router.get("/api/sessions", response_model=list[Session])
+@router.get("/sessions", response_model=list[Session])
 async def list_sessions(
     limit: int | None = None,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -57,7 +57,7 @@ async def list_sessions(
     return SessionService(conn, settings).list(limit=limit)
 
 
-@router.post("/api/sessions/bulk-delete")
+@router.post("/sessions/bulk-delete")
 async def bulk_delete_sessions(
     payload: dict,
     llm: LLMClient = Depends(get_llm_client),
@@ -88,7 +88,7 @@ async def bulk_delete_sessions(
     return {"deleted": deleted}
 
 
-@router.get("/api/sessions/{session_id}")
+@router.get("/sessions/{session_id}")
 async def get_session(
     session_id: str,
     limit: int | None = None,
@@ -110,7 +110,7 @@ async def get_session(
     )
 
 
-@router.post("/api/sessions/{session_id}/files", response_model=Session)
+@router.post("/sessions/{session_id}/files", response_model=Session)
 async def select_session_files(
     session_id: str,
     body: SelectFilesBody,
@@ -120,7 +120,7 @@ async def select_session_files(
     return SessionService(conn, settings).select_files(session_id, body.file_ids)
 
 
-@router.patch("/api/sessions/{session_id}", response_model=Session)
+@router.patch("/sessions/{session_id}", response_model=Session)
 async def patch_session(
     session_id: str,
     body: PatchSessionBody,
@@ -156,7 +156,7 @@ def _title_excerpt(chunks: list[dict], budget: int = 3000) -> str:
     return "\n".join(parts)
 
 
-@router.post("/api/sessions/{session_id}/title", response_model=Session)
+@router.post("/sessions/{session_id}/title", response_model=Session)
 async def generate_session_title(
     session_id: str,
     llm: LLMClient = Depends(get_llm_client),
@@ -199,7 +199,7 @@ async def generate_session_title(
     return service.update_title(session_id, title)
 
 
-@router.delete("/api/sessions/{session_id}", status_code=204)
+@router.delete("/sessions/{session_id}", status_code=204)
 async def delete_session(
     session_id: str,
     llm: LLMClient = Depends(get_llm_client),
