@@ -66,6 +66,18 @@ class Settings(BaseSettings):
         ),
     )
 
+    stream_idle_timeout: float = Field(
+        default=120.0,
+        ge=0,
+        validation_alias="SAGE_STREAM_IDLE_TIMEOUT",
+        description=(
+            "App-side stream idle watchdog, in seconds: if the model stream "
+            "produces no item for this long mid-turn, the turn ends cleanly "
+            "with a timeout error event. 0 disables the app-side watchdog "
+            "(the LLM client keeps its own per-read timeout)."
+        ),
+    )
+
     host: str = "0.0.0.0"
     port: int = 8000
 
