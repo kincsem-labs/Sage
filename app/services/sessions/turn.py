@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from app.config import validation_problems
-from app.db import rows_to_dicts
 from app.errors import (
     ConfigError,
     ConflictError,
@@ -20,10 +19,22 @@ from app.llm.client.leak_guard import _strip_leaked_calls
 from app.llm.messages import (
     build_chat_messages,
     extract_citation_markers,
-    format_location,
 )
 from app.llm.tools import available_tools, execute_tool
 from app.services.domain import CONTINUE_MARKER, FINAL_QUIZ_PASS_FRACTION  # noqa: F401 (canonical re-export)
+# R-05 slice A: prompt assembly moved verbatim into turn_context.py. The two
+# names below are re-exported so historical access paths keep working:
+# - CONVERSATION_ARC_MAX_MESSAGES: test_conversation_arc*.py resolve it via
+#   getattr(turn_module, ...) / direct attribute access.
+# - _NONBLANK_CONTENT_SQL: still used by the last-assistant-row query here.
+from app.services.sessions.turn_context import (  # noqa: F401 (re-export surface)
+    CONVERSATION_ARC_MAX_MESSAGES,
+    _NONBLANK_CONTENT_SQL,
+    build_conversation_arc,
+    build_meta_chunks,
+    fetch_history_messages,
+    summarize_pending_questions,
+)
 
 if TYPE_CHECKING:
     from app.llm.client import LLMClient
@@ -43,21 +54,8 @@ SUFFICIENCY_NOTICE = (
 # module; the duplicate local definitions were deleted here.
 HIDDEN_CONTINUE_PROMPT = CONTINUE_MARKER
 
-# Bound on the conversation-arc digest (PERF-03): the full-history reload grew
-# linearly per turn, so prompt cost was quadratic over a long session and
-# eventually overflowed context. Only the most recent N complete messages are
-# rendered; older history collapses into one "(K earlier messages omitted)"
-# prefix line so the model still knows prior history exists.
-CONVERSATION_ARC_MAX_MESSAGES = 150
-
-# Non-blank message predicate that ALSO strips tabs/newlines: SQLite's TRIM()
-# without a charset argument strips ONLY spaces, so a tab-only or newline-only
-# message slipped past the blank filter and rendered a near-empty line in the
-# conversation-arc digest. Two-arg TRIM(x, charset) removes exactly those
-# leading/trailing characters; interior spacing and real content are untouched.
-_NONBLANK_CONTENT_SQL = (
-    "TRIM(COALESCE(content,''), char(9)||char(10)||char(13)||' ') != ''"
-)
+# CONVERSATION_ARC_MAX_MESSAGES / _NONBLANK_CONTENT_SQL now live in
+# turn_context.py and are re-exported at module top for historical access.
 
 _MAX_TOOL_ITERATIONS = 6
 
@@ -221,15 +219,7 @@ class TurnMixin:
                 if hidden_continue:
                     user_text = "continue"
 
-                meta_chunks = [
-                    {
-                        "chunk_id": c["id"],
-                        "file_name": c.get("file_name") or "?",
-                        "location": format_location(c),
-                        "preview": (c.get("text") or "")[:120],
-                    }
-                    for c in chunks
-                ]
+                meta_chunks = build_meta_chunks(chunks)
                 yield {
                     "type": "meta",
                     "chunks": meta_chunks,
@@ -246,17 +236,9 @@ class TurnMixin:
 
                 session_dict = session.model_dump()
                 # real history for the model: session.model_dump() carries no
-                # messages key, so _history_messages has read empty forever;
-                # feed the actual conversation rows (partial + blank filtered
-                # inside _history_messages)
-                history_rows = rows_to_dicts(
-                    self.conn.execute(
-                        "SELECT role, content, partial FROM messages "
-                        "WHERE session_id = ? ORDER BY created_at DESC LIMIT 80",
-                        (session_id,),
-                    )
-                )
-                session_dict["messages"] = list(reversed(history_rows))
+                # messages key, so fetch_history_messages reads the actual
+                # conversation rows (partial + blank filtered downstream)
+                session_dict["messages"] = fetch_history_messages(self.conn, session_id)
                 assistant_row = self.conn.execute(
                     "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? "
                     "AND role = 'assistant' AND partial = 0",
@@ -285,53 +267,15 @@ class TurnMixin:
                     "ORDER BY created_at LIMIT 10",
                     (session_id,),
                 ).fetchall()
-                # Conversation arc: compact digest of the session so the model
-                # always knows the story so far, even beyond the history window.
-                # Bounded at the SQL layer (PERF-03): previously EVERY turn
-                # fetched ALL session messages, making prompt cost grow
-                # linearly per turn (quadratic cumulatively) and eventually
-                # overflow context. Now only the most recent
-                # CONVERSATION_ARC_MAX_MESSAGES complete messages are fetched
-                # (newest-first via the session index, then reversed here), and
-                # one cheap COUNT collapses the rest into a single prefix line.
-                # For sessions shorter than the bound the arc bytes are
-                # unchanged from the unbounded version.
-                arc_total_row = self.conn.execute(
-                    "SELECT COUNT(*) AS n FROM messages "
-                    "WHERE session_id = ? AND partial = 0 AND "
-                    + _NONBLANK_CONTENT_SQL,
-                    (session_id,),
-                ).fetchone()
-                arc_rows = self.conn.execute(
-                    "SELECT role, content FROM messages "
-                    "WHERE session_id = ? AND partial = 0 AND "
-                    + _NONBLANK_CONTENT_SQL + " "
-                    "ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                    (session_id, CONVERSATION_ARC_MAX_MESSAGES),
-                ).fetchall()
-                arc_lines = []
-                arc_omitted = max(int(arc_total_row["n"]) - len(arc_rows), 0)
-                if arc_omitted:
-                    arc_lines.append(f"({arc_omitted} earlier messages omitted)")
-                # reverse the newest-first window back to chronological order;
-                # rowid breaks timestamp ties deterministically (insertion
-                # order), so equal-millisecond rows render oldest-first
-                for row in reversed(arc_rows):
-                    role = "Learner" if row["role"] == "user" else "You"
-                    content = (row["content"] or "").replace("\n", " ")
-                    # first sentence-ish snippet per message keeps it compact
-                    snippet = content[:160] + ("…" if len(content) > 160 else "")
-                    arc_lines.append(f"{role}: {snippet}")
-                lesson_state["conversation_arc"] = "\n".join(arc_lines)
-
-                lesson_state["pending_questions"] = [
-                    {
-                        "id": row["id"],
-                        "kind": row["kind"],
-                        "question": (row["question"] or "")[:140],
-                    }
-                    for row in pending_rows
-                ]
+                # Conversation arc + pending-question summary live in
+                # turn_context.py now (R-05 slice A); PERF-03 bounding rationale
+                # is documented on build_conversation_arc there.
+                lesson_state["conversation_arc"] = build_conversation_arc(
+                    self.conn, session_id
+                )
+                lesson_state["pending_questions"] = summarize_pending_questions(
+                    pending_rows
+                )
                 # spaced repetition: surface due FSRS cards so the model can
                 # offer a review at a natural pause (the layer was invisible)
                 try:
