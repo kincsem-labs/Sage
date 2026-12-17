@@ -14,7 +14,6 @@ from app.errors import (
     NotFoundError,
     ProviderError,
 )
-from app.llm.base import TOOL_STATUS_ARGUMENT
 from app.llm.client.leak_guard import _strip_leaked_calls
 from app.llm.messages import (
     build_chat_messages,
@@ -34,6 +33,14 @@ from app.services.sessions.turn_context import (  # noqa: F401 (re-export surfac
     build_meta_chunks,
     fetch_history_messages,
     summarize_pending_questions,
+)
+# R-05 slice B: dup-call-guard keys + per-tool event enrichment moved into
+# turn_tools.py. Re-exported so historical module paths keep working; the SSE
+# toolloop pins freeze the wire bytes through the fold.
+from app.services.sessions.turn_tools import (  # noqa: F401 (re-export surface)
+    _RESERVED_UI_ARGS,
+    _call_signature,
+    enrich_tool_event,
 )
 
 if TYPE_CHECKING:
@@ -75,23 +82,8 @@ _TURN_BUDGET_MESSAGE = (
     "This reply took too long to generate. Please try again."
 )
 
-# Model-filled but server-owned tool arguments. 'status' is injected into
-# EVERY tool schema by the schema builders (app/llm/tools/schemas.py
-# _STATUS_PROP, app/llm/base.py TOOL_STATUS_PARAMETER) purely so the UI can
-# show a live "what am I doing" caption while the tool runs; no handler in
-# app/llm/tools reads it. It must therefore never take part in the
-# duplicate-call signature, or the model defeats dedupe simply by rewording
-# the caption between two identical calls (audit finding F5). If another
-# UI-only argument is ever added to the schemas, extend this set too.
-_RESERVED_UI_ARGS = frozenset({TOOL_STATUS_ARGUMENT})
-
-
-def _call_signature(name: str, arguments: dict) -> tuple[str, str]:
-    """Duplicate-loop key: tool name + argument substance, minus the
-    server-owned UI args the model varies freely (see _RESERVED_UI_ARGS)."""
-    substance = {k: v for k, v in arguments.items() if k not in _RESERVED_UI_ARGS}
-    return (name, json.dumps(substance, sort_keys=True))
-
+# _RESERVED_UI_ARGS / _call_signature now live in turn_tools.py and are
+# re-exported at module top (historical access paths keep working).
 
 @dataclass
 class ToolContext:
@@ -461,54 +453,11 @@ class TurnMixin:
                                 "name": name,
                                 "summary": _tool_result_summary(name, result),
                             }
-                            if name == "generate_mermaid" and not result.get("error"):
-                                tool_event.update(
-                                    {
-                                        "kind": result.get("kind"),
-                                        "title": result.get("title"),
-                                        "source": result.get("source"),
-                                        "diagram_type": result.get("diagram_type"),
-                                    }
-                                )
-                            # Button-first: forward full artifact payloads so the UI
-                            # can render figure cards in the right rail
-                            # without any composer buttons or hardcoded prompts.
-                            if name == "generate_figure" and not result.get("error"):
-                                tool_event["artifact"] = {
-                                    "kind": result.get("kind"),
-                                    "title": result.get("title"),
-                                    "source": result.get("source"),
-                                    "latex": result.get("latex"),
-                                    "html": result.get("html"),
-                                    "questions": result.get("questions"),
-                                    "items": result.get("items"),
-                                    "diagram_type": result.get("diagram_type"),
-                                }
-                            if name == "run_probe":
-                                tool_event["questions"] = result.get("questions", [])
-                            if name == "run_final_quiz":
-                                tool_event["questions"] = result.get("questions", [])
-                            if name == "start_review":
-                                tool_event["review_cards"] = result.get("cards", [])
-                            if name == "build_plan":
-                                # forward the nodes so the ui refreshes the
-                                # sidebar plan in place; without them the
-                                # client fell back to a full mid-stream reload
-                                tool_event["nodes"] = result.get("nodes", [])
-                                if result.get("plan_diagram"):
-                                    tool_event["plan_diagram"] = result["plan_diagram"]
-                            if name == "grade_answer" and not result.get("error"):
-                                # the live cards color themselves from this payload
-                                tool_event["grade"] = {
-                                    k: result.get(k)
-                                    for k in (
-                                        "question_id",
-                                        "outcome",
-                                        "correct_index",
-                                        "explanation",
-                                        "retry_allowed",
-                                    )
-                                }
+                            # Per-tool decoration folds into one pure function
+                            # (R-05 slice B); key order and error gates are
+                            # byte-identical to the old chained ifs -- pinned by
+                            # test_turn_toolloop_regressions.py.
+                            tool_event.update(enrich_tool_event(name, result))
                             yield tool_event
                             continue
                         delta = item.get("delta") or ""
