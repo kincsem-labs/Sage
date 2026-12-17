@@ -4,7 +4,8 @@ import sqlite3
 
 from fastapi import APIRouter, Depends
 
-from app.api.deps import handle_value_error, require_configured
+from app.api.deps import require_configured
+from app.errors import ValidationError
 from app.config import Settings, get_app_settings
 from app.db import get_conn
 from app.llm.client import LLMClient, get_llm_client
@@ -35,7 +36,7 @@ async def approve_plan(
     try:
         return service.approve(session_id)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/plan/reorder")
@@ -49,7 +50,7 @@ async def reorder_plan(
     try:
         return service.reorder(session_id, body.node_keys)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/plan/skip")
@@ -63,7 +64,7 @@ async def skip_plan_node(
     try:
         return service.skip_node(session_id, body.node_key)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/plan/expand")
@@ -79,7 +80,7 @@ async def expand_plan(
     try:
         return await service.expand(session_id, body.node_key, body.detail, llm)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/plan/regenerate")
@@ -104,4 +105,4 @@ async def select_plan_node(
     try:
         return service.select_node(session_id, body.node_key)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc

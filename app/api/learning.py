@@ -4,7 +4,8 @@ import sqlite3
 
 from fastapi import APIRouter, Depends
 
-from app.api.deps import handle_value_error, require_configured
+from app.api.deps import require_configured
+from app.errors import ValidationError
 from app.config import Settings, get_app_settings
 from app.db import get_conn
 from app.llm.client import LLMClient, get_llm_client
@@ -59,7 +60,7 @@ async def generate_notes_quiz(
             session_id, llm, count=body.count, subject=body.subject
         )
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/quiz/{question_id}/answer")
@@ -81,7 +82,7 @@ async def answer_quiz(
             body.latency_ms,
         )
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/learner-questions")

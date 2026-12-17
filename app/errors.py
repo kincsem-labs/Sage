@@ -81,6 +81,26 @@ class ConflictError(SageError):
         super().__init__(message, detail=detail)
 
 
+class ValidationError(SageError):
+    """Raised where a route used to translate ValueError -> HTTPException(400).
+
+    Wire-identical to the legacy handle_value_error path: the old chain produced
+    HTTPException(status_code=400, detail=str(exc)) which on_http_error rewrote
+    into _error_body("http_error", <message>, None, False). This subclass keeps
+    code="http_error" so on_sage_error emits the SAME envelope for the same
+    message -- pinned byte-for-byte in tests/test_error_wire_shape.py.
+
+    Scope (R-04): API-layer translation only. Services still raise bare
+    ValueError; unwrapped routes (notably the files SECURITY paths: symlink
+    refusal, watched-root escape) therefore KEEP their current 500 via
+    on_unhandled. Migrating those to typed errors is deliberately deferred --
+    flipping them to 400 would change production error semantics.
+    """
+
+    status_code = 400
+    code = "http_error"
+
+
 class FileTooLargeError(SageError):
     status_code = 413
     code = "file_too_large"
