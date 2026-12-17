@@ -45,6 +45,25 @@ def _call_signature(name: str, arguments: dict) -> tuple[str, str]:
     return (name, json.dumps(substance, sort_keys=True))
 
 
+def _tool_result_summary(name: str, result: dict):
+    """One-line summary for the SSE tool_result event (verbatim move)."""
+    if result.get("error"):
+        return f"error: {result['error']}"
+    embedded = result.get("summary")
+    if isinstance(embedded, str) and embedded.strip():
+        return embedded
+    if name == "web_search":
+        return [
+            {"title": entry["title"], "url": entry["url"]}
+            for entry in result.get("results", [])
+        ]
+    if name == "record_step_actions":
+        return f"{len(result.get('actions', []))} actions"
+    if result.get("kind"):
+        return f"{result['kind']} ok"
+    return ""
+
+
 def enrich_tool_event(name: str, result: dict) -> dict:
     """Extra keys to merge onto the base tool_result event for this tool.
 

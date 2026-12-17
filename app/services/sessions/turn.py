@@ -37,9 +37,21 @@ from app.services.sessions.turn_context import (  # noqa: F401 (re-export surfac
 # R-05 slice B: dup-call-guard keys + per-tool event enrichment moved into
 # turn_tools.py. Re-exported so historical module paths keep working; the SSE
 # toolloop pins freeze the wire bytes through the fold.
+# R-06b: lesson-phase orchestration (hidden check / final quiz / fresh phase)
+# lives in app.services.progression now; turn delegates at three call sites.
+from app.services.progression import (
+    current_phase as _current_phase_impl,
+)
+from app.services.progression import (
+    maybe_run_final_quiz as _maybe_run_final_quiz,
+)
+from app.services.progression import (
+    maybe_run_hidden_check as _maybe_run_hidden_check,
+)
 from app.services.sessions.turn_tools import (  # noqa: F401 (re-export surface)
     _RESERVED_UI_ARGS,
     _call_signature,
+    _tool_result_summary,
     enrich_tool_event,
 )
 
@@ -99,22 +111,7 @@ class ToolContext:
     session_id: str = ""
 
 
-def _tool_result_summary(name: str, result: dict):
-    if result.get("error"):
-        return f"error: {result['error']}"
-    embedded = result.get("summary")
-    if isinstance(embedded, str) and embedded.strip():
-        return embedded
-    if name == "web_search":
-        return [
-            {"title": entry["title"], "url": entry["url"]}
-            for entry in result.get("results", [])
-        ]
-    if name == "record_step_actions":
-        return f"{len(result.get('actions', []))} actions"
-    if result.get("kind"):
-        return f"{result['kind']} ok"
-    return ""
+# _tool_result_summary moved to turn_tools.py (R-06b); imported above.
 
 
 class TurnMixin:
@@ -177,38 +174,19 @@ class TurnMixin:
                 # the model re-teaches. the server, never the model, owns
                 # advancement, so advance_lesson is not even a tool anymore.
                 hidden_continue = user_text.strip() == HIDDEN_CONTINUE_PROMPT
-                if hidden_continue and session.phase in ("teach", "plan", "remediate"):
-                    from app.services.learning import LearningService
-                    from app.services.plans import PlansService
-
-                    if session.phase == "plan":
-                        # first continue after the plan: the plan-turn prose
-                        # already taught node 1, so make it current
-                        try:
-                            PlansService(self.conn, self.settings).approve(session_id)
-                            session = self.get(session_id)
-                        except Exception:
-                            pass
-                    learning = LearningService(self.conn, self.settings)
-                    check = await learning.generate_check(session_id, llm)
-                    check_questions = check.get("questions") or []
-                    if check_questions:
-                        yield {
-                            "type": "tool_result",
-                            "name": "check",
-                            "summary": "check question ready",
-                            "questions": check_questions,
-                        }
-                    yield {
-                        "type": "done",
-                        "message_id": None,
-                        "client_msg_id": client_msg_id,
-                        "replayed": False,
-                        "actions": [],
-                        "web_sources": [],
-                    }
-                    return
                 if hidden_continue:
+                    # R-06b: interception + check-card orchestration lives in
+                    # progression.maybe_run_hidden_check; wire shape frozen by
+                    # tests/test_turn_hidden_continue.py. Falls through (None)
+                    # for non-interceptable phases (setup/check).
+                    hidden_events = await _maybe_run_hidden_check(
+                        self.conn, self.settings, session, session_id, llm,
+                        client_msg_id,
+                    )
+                    if hidden_events is not None:
+                        for event in hidden_events:
+                            yield event
+                        return
                     user_text = "continue"
 
                 meta_chunks = build_meta_chunks(chunks)
@@ -508,33 +486,19 @@ class TurnMixin:
                 # graded correct or the model simply finished teaching),
                 # generate the closing quiz ourselves so the lesson always
                 # ends with a summative round, never a bare "complete".
-                if (
-                    not ran_tool
-                    and not any(
-                        q["kind"] == "final"
-                        for q in lesson_state.get("pending_questions", [])
-                    )
-                    and self._current_phase(session_id, session) == "final_quiz"
-                ):
-                    try:
-                        from app.services.learning import LearningService
-
-                        learning = LearningService(self.conn, self.settings)
-                        final_result = await learning.generate_final_quiz(
-                            session_id, llm
-                        )
-                        final_questions = final_result.get("questions") or []
-                        if final_questions:
-                            yield {
-                                "type": "tool_result",
-                                "name": "run_final_quiz",
-                                "summary": _tool_result_summary(
-                                    "run_final_quiz", {"kind": "final"}
-                                ),
-                                "questions": final_questions,
-                            }
-                    except Exception:
-                        pass
+                # Orchestration moved to progression.maybe_run_final_quiz
+                # (R-06b); gate conditions + wire shape unchanged.
+                final_event = await _maybe_run_final_quiz(
+                    self.conn,
+                    self.settings,
+                    session_id,
+                    session,
+                    llm,
+                    ran_tool=ran_tool,
+                    pending_questions=lesson_state.get("pending_questions", []),
+                )
+                if final_event is not None:
+                    yield final_event
                 # Deterministic Continue: the model sometimes explains a node
                 # without calling record_step_actions, leaving no advance
                 # button. Every learning-arc turn that produced prose ends with
@@ -623,12 +587,9 @@ class TurnMixin:
             self.conn.close()
 
     def _current_phase(self, session_id: str, session: Session) -> str:
-        # tools may have flipped the phase mid-turn; read it fresh once and
-        # fall back to the turn-start snapshot when the row is gone
-        row = self.conn.execute(
-            "SELECT phase FROM sessions WHERE id = ?", (session_id,)
-        ).fetchone()
-        return row[0] if row is not None else session.phase
+        # Single home moved to progression.current_phase (R-06b); delegate so
+        # existing callers keep their signature.
+        return _current_phase_impl(self.conn, session_id, session)
 
     async def _fallback_prose_message(self, messages: list[dict], llm) -> str:
         """Force one no-tools completion when a tool-only turn left no text.
