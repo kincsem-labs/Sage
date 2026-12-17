@@ -1,3 +1,136 @@
+# FIXLOG — feat/live-stream-be (live streaming + live title push)
+
+Base: main @ 91a42d8. Scope: app/ + tests/ + README SSE paragraph + this log.
+No static/, no prod tree touched. Baseline suite expected 578 (main @ 91a42d8).
+
+## Owner asks
+
+1. "title doesnt change unless i refresh the page... title gets generated but it
+   doesnt update on the top unless i manually refresh"
+2. "i want the chat to be streamed live instead of in big chunks. i want to see
+   the thinking streamed sentence per sentence. same thing with main chat."
+
+## Investigation findings (pre-implementation)
+
+- Prod .env carries SAGE_STREAMING=false (verified via /proc/<pid>/environ of
+  the :8015 unit), so the live deployment runs the LEGACY buffered pipeline:
+  OllamaClientConfig.streaming=False + thinking on (default) routes every turn
+  through core.py `_hybrid_chat`, which (a) batches ALL thinking into ONE
+  consolidated chunk and (b) batches ALL content + tool_calls into ONE final
+  chunk; turn.py then gates delta forwarding on settings.streaming and emits a
+  single buffered_text. That is exactly the owner's "big chunks" + non-live
+  thinking symptom. The repo DEFAULT is streaming=true (that path already
+  forwards per-provider-chunk deltas), but live delivery must not require an
+  ops opt-in flip.
+- Title: the ONLY writer is POST /api/sessions/{id}/title (app/api/sessions.py),
+  which the frontend fires AFTER the turn's SSE closes (workspace ~L2286,
+  first_turn). Nothing inside the turn pipeline ever changes or announces the
+  title, so no live channel existed to carry it. Titles persist (correct after
+  refresh) -- the gap is purely the missing in-turn push.
+- brot proxy (:11435, ThreadingHTTPServer) flushes per chunk on its stream=True
+  path (cloud-key AND refinery-seat paths), so provider-level increments reach
+  sage undelayed; all batching was in sage.
+
+## Frozen-wire plan (frontend fixer works in parallel)
+
+- delta frames forwarded AS ITEMS ARRIVE regardless of settings.streaming;
+  buffered_text demoted to pure fallback: emitted only when the model loop
+  produced no live content delta (canned notices, tool-only fallback prose).
+  meta/done/tool_call/tool_result/reset shapes untouched; error envelope
+  byte-identical.
+- thinking: _hybrid_chat relays each thinking delta live (consolidated tail
+  removed); turn.py already forwards per item -- nothing batches.
+- NEW additive SSE event {"type":"title","title":str}: the turn derives the
+  auto-title itself on the first prose turn of a FILE-BACKED session whose
+  title is still the creation default (goal prefix), persists via the existing
+  update_title, and yields the event once, immediately before done. Derivation
+  shares one helper with the /title endpoint (same prompt, excerpt budget,
+  sanitization chain). Guarded: try/except + time bound, never fails a turn.
+
+## Implementation (complete)
+
+- `app/services/titles.py` (NEW): single home for TITLE_SYSTEM_PROMPT,
+  title_excerpt (per-file first chunk, 3000-char budget), build_title_messages,
+  sanitize_title (secret patterns -> collapse -> quote strip). Endpoint and
+  in-turn push import the same symbols; parity pinned.
+- `app/llm/client/core.py`: `_hybrid_chat` rewritten from "buffer thinking into
+  one consolidated chunk + buffer content/tool_calls into one final chunk" to
+  RELAY thinking and content deltas LIVE per provider increment; tool_calls
+  still accumulate and ride the terminal chunk complete. Watchdog/close
+  discipline unchanged (shield/cancel/finally, cancel pending read on timeout,
+  aclose stream on every exit). Terminal chunk now carries only tool_calls +
+  done signal. Leak-strip stays where it has always lived for this config:
+  `stream_chat` wrapper strips per delta; persistence path strips joined text.
+- `app/services/sessions/turn.py`: delta forwarding UNGATED by
+  settings.streaming (frames ride the wire as items arrive); new
+  `sent_live_delta` flag so buffered_text is emitted ONLY when zero live
+  deltas shipped this turn (fallback channel: canned notices, tool-only
+  fallback prose); strict-mode backstop delta marks itself shipped. In-turn
+  title push after persist, before done: fires when the model loop produced
+  prose on a FILE-BACKED session whose title still equals the creation default
+  (goal prefix), derives via shared titles helpers under a 20s bound, persists
+  via existing update_title, yields one additive {"type":"title","title":...}.
+  Any failure swallowed; title never breaks or delays done.
+- `app/api/sessions.py`: local _title_excerpt/prompt/sanitize removed; imports
+  all three from app.services.titles. Endpoint behavior unchanged.
+- `tests/test_live_stream_title.py` (NEW, 10 pins): hybrid live relay of both
+  channels; terminal-chunk tool integrity; incremental deltas under
+  streaming=False; unbatched thinking frames; buffered_text fallback-only;
+  title event (full ASGI+SSE round trip, persisted, once-ever across turns);
+  NO title for fileless sessions (exact-sequence surfaces clean); title
+  derivation explosion skips silently (done survives); ENDPOINT/TURN parity;
+  TOOL-RUNNING first turn still pushes title (live-discovered regression pin).
+- README SSE paragraph + sequence diagram updated (title opt block,
+  incremental-delta semantics, fallback-only buffered_text).
+
+## Live bug found & fixed during proofing
+
+First live proof attempt exposed a STARVATION BUG invisible to unit pins:
+the original guard skipped title derivation whenever ANY tool ran
+(`model_produced and not ran_tool`). But prod teaching turns almost ALWAYS
+call run_probe on their first turn (observed live: both probes called tools),
+so the feature would have starved everywhere real traffic landed. Derivation
+input is (goal, file excerpt) -- independent of tool calls -- so the gate is
+now `model_produced and session.file_ids`; the still-default-title check keeps
+it self-limiting to once ever. Pinned by
+test_title_push_survives_a_tool_running_first_turn. Lesson recorded: fake
+LLMs that never call tools cannot catch tool-gating bugs; prove on a backend
+whose tool use is realistic.
+
+## Verification
+
+- Full suite: 588 passed (578 baseline @ main 91a42d8 + 10 new pins),
+  frozen characterization pins untouched and green.
+- LIVE PROOF A (isolated :8409, REAL brot9 via prod .env creds, prod-parity
+  SAGE_STREAMING=false, thinking on): plain turn delivered 31+34 delta frames
+  and 80-88 thinking frames over real sockets with genuine timing spread
+  (max inter-frame gap 14.89s spanning a tool round-trip), buffered_text=0.
+  Pre-fix this exact configuration emitted ONE buffered_text and one
+  consolidated thinking chunk. Killed after.
+- LIVE PROOF B (isolated :8410 against a local Ollama-protocol mock, paced
+  0.12s/frame, prod parity streaming=false + thinking on): real HTTP/SSE
+  socket showed frame order meta -> thinking x10 -> delta x14 -> title ->
+  done; delta span 1.57s at ~0.12s spacing; exactly one
+  {"type":"title","title":"Fractions Are Equal Parts"} before done, persisted,
+  no re-emission on the second turn; buffered_text=0. Killed after.
+- brot9 flakiness note (NOT a code defect): one real-model Proof B attempt died
+  because the model called generate_figure (~175s hang -> upstream empty ->
+  retryable error ended the turn before finalize). The turn correctly ended on
+  the untouched error envelope; the deterministic mock backend proves the
+  title path independently.
+
+- [x] baseline suite green confirmation (578 @ 91a42d8)
+- [x] core.py: hybrid thinking relayed live
+- [x] turn.py: ungated delta forwarding + fallback-only buffered_text
+- [x] titles: shared derivation helper + in-turn push + endpoint parity
+- [x] regression tests (new file, 10 pins incl. live-discovered regression)
+- [x] full suite green (588)
+- [x] live proof (:8409 real model + :8410 deterministic mock), killed after
+- [x] README SSE paragraph updated
+- [x] terse commits + push of feat/live-stream-be
+
+---
+
 ## Backend QA wave (PR #87)
 # FIXLOG — fix/qa-fe2
 
