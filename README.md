@@ -88,7 +88,7 @@ stateDiagram-v2
 
 ### SSE streaming chat
 
-`POST /api/sessions/{id}/turns` streams `meta` → `delta`* → `citation`* → `done` over one SSE response; `POST /api/sessions/{id}/stop` cancels an inflight generation; `POST /api/sessions/{id}/retry` replays the last user message under the same `client_msg_id`. A `: ping` heartbeat fires whenever the stream is idle for 15s (`app/sse.py`).
+`POST /api/sessions/{id}/turns` streams `meta` → `delta`* → `citation`* → `title`? → `done` over one SSE response; `POST /api/sessions/{id}/stop` cancels an inflight generation; `POST /api/sessions/{id}/retry` replays the last user message under the same `client_msg_id`. Deltas arrive incrementally as the model produces them (never batched into one chunk), reasoning surfaces live as `thinking` frames, and a file-backed session's first teaching turn announces its auto-title once via `{"type":"title","title":...}` so open clients update the header without a refresh. `buffered_text` survives only as a fallback channel for turns that shipped no live delta. A `: ping` heartbeat fires whenever the stream is idle for 15s (`app/sse.py`).
 
 ```mermaid
 sequenceDiagram
@@ -114,6 +114,11 @@ sequenceDiagram
     end
     T->>DB: persist_message (partial=0, citations_json)
     T-->>C: SSE citation {chunk_id} (per cited chunk)
+    opt first teaching turn of a file-backed session
+        T->>LLM: complete_text(title prompt)
+        T->>DB: update_title
+        T-->>C: SSE title {title}
+    end
     T-->>C: SSE done {message_id, client_msg_id, replayed}
     Note over C,T: idle > 15s → heartbeat ": ping"
 

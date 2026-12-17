@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,6 +11,15 @@ from app.db import get_conn
 from app.llm.client import LLMClient, get_llm_client
 from app.models import GroundingMode, Session, SessionCreate
 from app.services.sessions import SessionService
+# Live auto-title: derivation lives in app/services/titles.py, shared with
+# the in-turn push in sessions/turn.py, so the REST endpoint and the SSE
+# {"type":"title"} event can never drift apart. Historical local names kept
+# as aliases so any importer of this module keeps resolving them.
+from app.services.titles import (  # noqa: F401 (parity alias surface)
+    build_title_messages,
+    sanitize_title,
+    title_excerpt,
+)
 from app.api.deps import require_configured
 import logging
 
@@ -132,30 +140,6 @@ async def patch_session(
     )
 
 
-def _title_excerpt(chunks: list[dict], budget: int = 3000) -> str:
-    # first chunk of each file, labelled and capped, so the title reflects the subject
-    seen: set[str] = set()
-    parts: list[str] = []
-    used = 0
-    for chunk in chunks:
-        file_name = chunk.get("file_name") or ""
-        if file_name in seen:
-            continue
-        seen.add(file_name)
-        section = (chunk.get("section") or "").strip()
-        text = (chunk.get("unicode_text") or chunk.get("text") or "").strip()
-        if section:
-            text = f"{section}: {text}" if text else section
-        if not text:
-            continue
-        text = re.sub(r"\s+", " ", text)[:1500]
-        parts.append(f"[{file_name}] {text}")
-        used += len(text) + len(file_name)
-        if used >= budget:
-            break
-    return "\n".join(parts)
-
-
 @router.post("/sessions/{session_id}/title", response_model=Session)
 async def generate_session_title(
     session_id: str,
@@ -166,36 +150,14 @@ async def generate_session_title(
     require_configured(settings)
     service = SessionService(conn, settings)
     session = service.get(session_id)
-    excerpt = _title_excerpt(service.files.get_chunks_for_files(session.file_ids))
-    user_content = f"Goal: {session.goal[:2000]}"
-    if excerpt:
-        user_content += f"\n\nDocument content:\n{excerpt}"
-    prompt = [
-        {
-            "role": "system",
-            "content": (
-                "Create one concise session title, 3 to 7 words, based on the "
-                "actual content of the uploaded documents, not the file name. "
-                "Return only the title. "
-                "Do not include secrets, credentials, personal data, or quotation marks."
-            ),
-        },
-        {"role": "user", "content": user_content},
-    ]
+    excerpt = title_excerpt(service.files.get_chunks_for_files(session.file_ids))
+    prompt = build_title_messages(session.goal, excerpt)
     # a title is prose, and the 32-token cap only means anything once
     # max_tokens reaches the wire (options.num_predict) -- complete_text
     # forwards it; complete_json used to drop it AND force format=json.
     generated, _ = await llm.complete_text(prompt, max_tokens=32, temperature=0.2)
     title = generated or session.goal
-    title = re.sub(
-        r"(?i)(?:api[_ -]?key|secret|token|password|authorization)\s*[:=]\s*\S+",
-        "",
-        title,
-    )
-    title = re.sub(r"\b(?:sk|pk)-[A-Za-z0-9_-]{12,}\b", "", title)
-    title = re.sub(r"[\r\n\t]+", " ", title)
-    title = title.strip().strip("\"'`")
-    title = re.sub(r"\s+", " ", title)
+    title = sanitize_title(title)
     return service.update_title(session_id, title)
 
 
