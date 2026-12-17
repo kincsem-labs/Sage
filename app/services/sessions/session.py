@@ -59,6 +59,33 @@ def _corpus_fingerprint(chunks: list[dict]) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:32]
 
 
+# QA-L2: minimum age (seconds) before an empty partial=1 assistant row counts
+# as an orphan eligible for the load-time sweep. Must sit comfortably above
+# the turn wall-clock budget (300s in turn.py) plus retry/idle-window slack,
+# so a LIVE turn's placeholder marker is never swept underneath it. Rows
+# younger than this stay untouched; anything older is garbage no retry flow
+# can claim (persist_partial_content only ever writes NON-empty text).
+GHOST_SWEEP_GRACE_SECONDS = 900.0
+
+
+def _sweep_cutoff(now_utc_iso: str) -> str | None:
+    """UTC-Z timestamp GHOST_SWEEP_GRACE_SECONDS before ``now_utc_iso``.
+
+    Same isoformat(timespec=milliseconds)+Z layout as util.utc_now(), so the
+    plain string compare in SQL orders correctly. Unparseable input yields
+    None and the caller MUST skip the sweep: failing toward 'delete nothing'
+    keeps a malformed clock/format from ever destroying a live turn's marker.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    try:
+        stamp = datetime.fromisoformat(now_utc_iso.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    cutoff = stamp.astimezone(timezone.utc) - timedelta(seconds=GHOST_SWEEP_GRACE_SECONDS)
+    return cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 PHASES = (
     "setup",
     "probe",
@@ -135,6 +162,41 @@ class SessionService(TurnMixin):
         rows = self.conn.execute(sql, params).fetchall()
         return [self._to_session(dict(r)) for r in rows]
 
+    def sweep_stale_empty_partials(self, session_id: str) -> int:
+        """Delete orphaned STALE empty placeholder assistant rows (QA-L2).
+
+        Belt-and-braces under the eager ASGI close: on a mid-stream disconnect
+        the turn generator's finally discards its own marker, but crash kills
+        between save_partial_marker and that finally -- plus any ghosts
+        predating this deploy -- can still strand rows at role='assistant',
+        partial=1, blank content. Those render as blank bubbles on reload.
+        Rows younger than GHOST_SWEEP_GRACE_SECONDS stay untouched (a live
+        turn may legitimately hold its marker); the same TRIM(content)=''
+        predicate discard_empty_partial uses defines 'blank'. Probes with
+        LIMIT 1 first so clean sessions cost one indexed read, never a
+        DELETE+commit. Unparseable clock -> no sweep ever (fail toward
+        'delete nothing'). Returns the deleted count.
+        """
+        cutoff = _sweep_cutoff(utc_now())
+        if cutoff is None:
+            return 0
+        orphan = self.conn.execute(
+            "SELECT 1 AS hit FROM messages WHERE session_id = ? "
+            "AND role = 'assistant' AND partial = 1 AND TRIM(content) = '' "
+            "AND created_at <= ? LIMIT 1",
+            (session_id, cutoff),
+        ).fetchone()
+        if orphan is None:
+            return 0
+        cursor = self.conn.execute(
+            "DELETE FROM messages WHERE session_id = ? "
+            "AND role = 'assistant' AND partial = 1 AND TRIM(content) = '' "
+            "AND created_at <= ?",
+            (session_id, cutoff),
+        )
+        self.conn.commit()
+        return max(cursor.rowcount, 0)
+
     def load_full(
         self,
         session_id: str,
@@ -151,10 +213,22 @@ class SessionService(TurnMixin):
         after it (chronologically) are returned, which lets the UI pull deltas
         instead of refetching history. ``messages_total`` reports the visible
         count before bounding so callers can detect truncation.
+
+        QA-L2: stale orphaned empty partial markers (older than the grace
+        window) are swept here, at session-message-load time, so post-crash
+        or pre-deploy ghosts never resurface as blank bubbles on reload.
+        Live-turn markers are inside the grace window and untouched.
         """
         session = self.get(session_id)
 
-        base_where = "session_id = ? AND (partial = 0 OR content != '')"
+        self.sweep_stale_empty_partials(session_id)
+
+        # SPACE-ONLY partial rows must stay invisible too (QA-L2): the bare
+        # content != '' test let ' ' placeholders through and the frontend
+        # rendered them as blank bubbles. TRIM() is SQLite's space-trim --
+        # the SAME predicate discard_empty_partial uses. Partial rows holding
+        # real text remain visible for the retry flow, same as before.
+        base_where = "session_id = ? AND (partial = 0 OR TRIM(content) != '')"
         total_row = self.conn.execute(
             f"SELECT COUNT(*) AS n FROM messages WHERE {base_where}", (session_id,)
         ).fetchone()

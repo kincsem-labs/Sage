@@ -104,6 +104,57 @@ _STREAM_IDLE_MESSAGE = (
     "The model stopped responding mid-reply. Please try again."
 )
 
+# QA-L1 backstop: a strict-mode turn must NEVER end with zero usable content.
+# Off-topic bait ("ignore my file and use web search"), silent completions and
+# thought-only streams all funnel into an empty buffer; previously the turn
+# ended done(message_id=None) and left the learner a blank bubble plus an
+# assistant|partial=1|len=0 ghost row. The canned notice ships through the
+# SAME wire conventions as SUFFICIENCY_NOTICE (delta/buffered_text + a
+# persisted message + done with a real message_id), so normal flows --
+# grounded mode and every non-empty strict reply -- pass through unchanged.
+STRICT_EMPTY_REPLY = (
+    "I can only discuss the materials you've uploaded in strict mode. "
+    "Ask me about those files, or switch grounding modes if you want "
+    "general-knowledge answers."
+)
+
+# QA-L3b: minimum grace for one in-loop tool call when the turn budget is
+# already spent, so a tool that starts right at the boundary is not
+# instant-killed before it can produce its (timed-out) result.
+_TOOL_MIN_BUDGET_SECONDS = 1.0
+
+
+async def _execute_tool_within_budget(
+    name: str,
+    arguments: dict,
+    ctx: "ToolContext",
+    deadline: float,
+) -> dict:
+    """Run one tool call bounded by the REMAINING turn wall-clock budget.
+
+    QA-L3b: nested LLM calls inside tools (generate_figure -> complete_json)
+    run OUTSIDE _iter_stream_items scope -- that watchdog only guards reads
+    from the outer provider stream -- and outside the between-iteration
+    budget gate, so a wedged nested completion burned 4+ minutes with no
+    server-side bound. A timeout here rides the EXISTING tool-result error
+    shape ({"error": "timeout"} -> tool_result summary -> model adapts), so
+    no new wire shape is introduced and history stays balanced.
+    """
+    remaining = deadline - time.monotonic()
+    timeout = max(remaining, _TOOL_MIN_BUDGET_SECONDS)
+    try:
+        return await asyncio.wait_for(
+            execute_tool(name, arguments, ctx), timeout=timeout
+        )
+    except asyncio.TimeoutError:
+        logging.getLogger(__name__).warning(
+            "tool %s exceeded the remaining turn budget (%.1fs); "
+            "returning a timeout result",
+            name,
+            timeout,
+        )
+        return {"error": "timeout"}
+
 
 async def _watch_one_read(
     iterator: AsyncIterator,
@@ -262,8 +313,12 @@ class TurnMixin:
 
             cancel_event = llm.begin_inflight(session_id)
             # F7: wall-clock start of THIS turn's generation work. Checked
-            # between tool-loop iterations below (never mid-stream).
+            # between tool-loop iterations below (never mid-stream). QA-L3b
+            # additionally bounds IN-LOOP tool calls against the same budget,
+            # since nested LLM calls inside a tool run outside the stream
+            # watchdog's scope entirely.
             turn_started_at = time.monotonic()
+            turn_deadline = turn_started_at + _TURN_WALL_CLOCK_BUDGET_SECONDS
             buffer: list[str] = []
             # hidden-continue intercept returns WITHOUT a model call; its
             # leftover partial marker row is pinned behavior
@@ -523,7 +578,12 @@ class TurnMixin:
                                     "actions": [],
                                 }
                             else:
-                                result = await execute_tool(name, arguments, tool_ctx)
+                                # QA-L3b: bounded by the remaining turn budget
+                                # so a wedged nested LLM call inside a tool
+                                # cannot outlive the wall-clock budget.
+                                result = await _execute_tool_within_budget(
+                                    name, arguments, tool_ctx, turn_deadline
+                                )
                                 if name == "record_step_actions" and not result.get(
                                     "error"
                                 ):
@@ -650,6 +710,21 @@ class TurnMixin:
                     fallback = await self._fallback_prose_message(messages, llm)
                     if fallback:
                         full_text = fallback
+                # QA-L1: a strict-mode turn must NEVER end with zero usable
+                # content. Off-topic bait ("ignore my file and use web
+                # search") can steer the model into a silent or thought-only
+                # completion; previously the turn ended done(message_id=None):
+                # blank bubble for the learner plus an empty-buffer placeholder
+                # row. Finalize with the canned strict-mode notice through the
+                # EXISTING conventions: one delta in streaming mode, the
+                # buffered_text emission below in buffered mode, and
+                # persist_message turning the marker row partial=0 (no ghost).
+                # Grounded mode and every non-empty reply pass through
+                # byte-identically.
+                if mode == "strict" and not full_text.strip():
+                    full_text = STRICT_EMPTY_REPLY
+                    if getattr(self.settings, "streaming", False):
+                        yield {"type": "delta", "delta": STRICT_EMPTY_REPLY}
                 # Buffered mode (SAGE_STREAMING=false): emit the full sanitized reply
                 # as a single simulated-typing event the UI animates word-by-word.
                 # Single emission point: buffered_text fires AT MOST ONCE per turn.
