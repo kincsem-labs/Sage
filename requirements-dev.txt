@@ -2,5 +2,5 @@
 # never by the production Docker image (see Dockerfile).
 -r requirements.txt
 
-pytest==9.1.1
-pytest-asyncio==1.4.0
+pytest==9.2.0
+pytest-asyncio==1.5.0
