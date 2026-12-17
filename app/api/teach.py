@@ -10,10 +10,10 @@ from app.db import get_conn
 from app.llm.client import LLMClient, get_llm_client
 from app.services.teach import TeachService
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
-@router.post("/api/sessions/{session_id}/advance")
+@router.post("/sessions/{session_id}/advance")
 async def advance(
     session_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -26,7 +26,7 @@ async def advance(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/continue")
+@router.post("/sessions/{session_id}/continue")
 async def continue_after_remediate(
     session_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -39,7 +39,7 @@ async def continue_after_remediate(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/complete")
+@router.post("/sessions/{session_id}/complete")
 async def complete_session(
     session_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -52,7 +52,7 @@ async def complete_session(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/quiz/{question_id}/hint")
+@router.post("/sessions/{session_id}/quiz/{question_id}/hint")
 async def quiz_hint(
     session_id: str,
     question_id: str,
@@ -68,7 +68,7 @@ async def quiz_hint(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/quiz/{question_id}/worked-example")
+@router.post("/sessions/{session_id}/quiz/{question_id}/worked-example")
 async def quiz_worked_example(
     session_id: str,
     question_id: str,
@@ -84,7 +84,7 @@ async def quiz_worked_example(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/quiz/{question_id}/walkthrough")
+@router.post("/sessions/{session_id}/quiz/{question_id}/walkthrough")
 async def quiz_walkthrough(
     session_id: str,
     question_id: str,
@@ -100,7 +100,7 @@ async def quiz_walkthrough(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/quiz/{question_id}/ladder")
+@router.post("/sessions/{session_id}/quiz/{question_id}/ladder")
 async def quiz_ladder(
     session_id: str,
     question_id: str,
@@ -114,7 +114,7 @@ async def quiz_ladder(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/quiz/{question_id}/reveal")
+@router.post("/sessions/{session_id}/quiz/{question_id}/reveal")
 async def quiz_reveal(
     session_id: str,
     question_id: str,
@@ -128,7 +128,7 @@ async def quiz_reveal(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/quiz/{question_id}/skip")
+@router.post("/sessions/{session_id}/quiz/{question_id}/skip")
 async def quiz_skip(
     session_id: str,
     question_id: str,

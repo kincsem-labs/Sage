@@ -11,11 +11,11 @@ from app.llm.client import LLMClient, get_llm_client
 from app.models import StructuredOutputRequest, StructuredOutputResponse
 from app.services.structured_outputs import StructuredOutputService
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
 @router.post(
-    "/api/sessions/{session_id}/outputs",
+    "/sessions/{session_id}/outputs",
     response_model=StructuredOutputResponse,
 )
 async def generate_output(

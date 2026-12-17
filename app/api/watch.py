@@ -18,7 +18,7 @@ from app.services.watcher import (
 )
 from app.util import new_id, utc_now
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
 def _resolve_in_scope(candidate: str, settings: Settings) -> Path:
@@ -51,7 +51,7 @@ def _resolve_in_scope(candidate: str, settings: Settings) -> Path:
     )
 
 
-@router.get("/api/watch")
+@router.get("/watch")
 async def list_watch(
     conn: sqlite3.Connection = Depends(get_conn),
     settings: Settings = Depends(get_app_settings),
@@ -60,7 +60,7 @@ async def list_watch(
     return list_watch_sources(conn)
 
 
-@router.post("/api/watch")
+@router.post("/watch")
 async def add_watch(
     body: WatchBody,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -101,7 +101,7 @@ async def add_watch(
     return {"source": source, "scan": scan}
 
 
-@router.post("/api/watch/scan")
+@router.post("/watch/scan")
 async def scan_all(
     conn: sqlite3.Connection = Depends(get_conn),
     settings: Settings = Depends(get_app_settings),
@@ -120,7 +120,7 @@ async def scan_all(
     return {"sources": results}
 
 
-@router.delete("/api/watch/{watch_id}", status_code=204)
+@router.delete("/watch/{watch_id}", status_code=204)
 async def remove_watch(
     watch_id: str,
     conn: sqlite3.Connection = Depends(get_conn),

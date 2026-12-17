@@ -17,10 +17,10 @@ from app.models import (
 )
 from app.services.learning import LearningService
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
-@router.post("/api/sessions/{session_id}/probe")
+@router.post("/sessions/{session_id}/probe")
 async def generate_probe(
     session_id: str,
     body: ProbeBody,
@@ -32,7 +32,7 @@ async def generate_probe(
     return await LearningService(conn, settings).generate_probe(session_id, llm)
 
 
-@router.post("/api/sessions/{session_id}/check")
+@router.post("/sessions/{session_id}/check")
 async def generate_check(
     session_id: str,
     body: CheckBody,
@@ -44,7 +44,7 @@ async def generate_check(
     return await LearningService(conn, settings).generate_check(session_id, llm)
 
 
-@router.post("/api/sessions/{session_id}/notes-quiz")
+@router.post("/sessions/{session_id}/notes-quiz")
 async def generate_notes_quiz(
     session_id: str,
     body: NotesQuizBody,
@@ -62,7 +62,7 @@ async def generate_notes_quiz(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/quiz/{question_id}/answer")
+@router.post("/sessions/{session_id}/quiz/{question_id}/answer")
 async def answer_quiz(
     session_id: str,
     question_id: str,
@@ -84,7 +84,7 @@ async def answer_quiz(
         raise handle_value_error(exc)
 
 
-@router.post("/api/sessions/{session_id}/learner-questions")
+@router.post("/sessions/{session_id}/learner-questions")
 async def review_learner_questions(
     session_id: str,
     body: LearnerQuestionsBody,

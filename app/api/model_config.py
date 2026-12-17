@@ -10,7 +10,7 @@ from app.llm.client import reset_llm_client
 from app.models import ModelConfig, ModelConfigBody
 from app.util import utc_now
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
 def _effective(settings: Settings, conn: sqlite3.Connection) -> ModelConfig:
@@ -31,7 +31,7 @@ def _effective(settings: Settings, conn: sqlite3.Connection) -> ModelConfig:
     return ModelConfig(model=model, num_ctx=num_ctx, lightweight=lightweight, thinking=thinking)
 
 
-@router.get("/api/model-config", response_model=ModelConfig)
+@router.get("/model-config", response_model=ModelConfig)
 async def get_model_config(
     conn: sqlite3.Connection = Depends(get_conn),
     settings: Settings = Depends(get_app_settings),
@@ -39,7 +39,7 @@ async def get_model_config(
     return _effective(settings, conn)
 
 
-@router.patch("/api/model-config", response_model=ModelConfig)
+@router.patch("/model-config", response_model=ModelConfig)
 async def update_model_config(
     body: ModelConfigBody,
     request: Request,
