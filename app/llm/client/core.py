@@ -575,25 +575,26 @@ class SageOllamaClient(LLMClient):
             yield chunk
 
     async def _hybrid_chat(self, request_kwargs: dict[str, Any]) -> AsyncIterator[StreamChunk]:
-        """Stream thinking live; buffer content + tool_calls until done.
+        """Relay thinking and content deltas LIVE as they arrive.
 
-        Gives the UI real-time reasoning while guaranteeing tool_calls arrive
-        complete (the whole reason streaming was disabled).
+        The legacy buffered variant (one consolidated thinking chunk + one
+        final content chunk) made every reply land in big chunks; the owner
+        asked for sentence-per-sentence delivery of both reasoning and
+        answer. tool_calls still accumulate across fragments and ride the
+        terminal chunk, so structured calls reach the consumer complete.
         """
         client, _label = await self._next_client()
         request_kwargs.pop("stream", None)  # already forced via stream=True below
         stream = await client.chat(stream=True, **request_kwargs)
-        thinking_parts: list[str] = []
         content_parts: list[str] = []
         tool_calls: list[ToolCall] = []
         last_done = False
-        usage_chunk = None
-        # Stall watchdog: the buffered stream can hang mid-generation. Mirror
+        # Stall watchdog: the stream can hang mid-generation. Mirror
         # _stream_chat's shield/cancel/finally discipline: on timeout cancel
         # the pending read explicitly (wait_for only cancels the shield), and
         # close the underlying stream on EVERY exit path -- timeout, error,
         # or consumer disconnect -- so no orphan task survives and no HTTP
-        # stream is left open behind the buffer.
+        # stream is left open.
         stall_seconds = getattr(self.config, "request_timeout", 120.0)
         pending: asyncio.Task | None = None
         try:
@@ -610,43 +611,45 @@ class SageOllamaClient(LLMClient):
                     pending.cancel()
                     raise ProviderError(
                         "timeout",
-                        "The model stream stalled mid-buffer. Retrying may help.",
+                        "The model stream stalled mid-reply. Retrying may help.",
                     )
                 message = _get(response, "message")
                 think_delta = _get(message, "thinking", "") or ""
                 if think_delta:
-                    # Buffer reasoning, no live thinking chunks. The UI gets exactly
-                    # one stream animation (the final answer's fake typing).
-                    thinking_parts.append(think_delta)
+                    yield StreamChunk(
+                        content="",
+                        thinking=think_delta,
+                        tool_calls=[],
+                        done=False,
+                        finish_reason=None,
+                    )
                 content_delta = _get(message, "content", "") or ""
                 if content_delta:
                     content_parts.append(content_delta)
+                    yield StreamChunk(
+                        content=content_delta,
+                        thinking="",
+                        tool_calls=[],
+                        done=False,
+                        finish_reason=None,
+                    )
                 for tc in self._extract_tool_calls(message):
                     tool_calls.append(tc)
                 if bool(_get(response, "done", False)):
                     last_done = True
-                    usage_chunk = response
                     break
         finally:
             if pending is not None and not pending.done():
                 pending.cancel()
             await _aclose_stream(stream)
+        # Terminal chunk: content already shipped as live deltas, so this
+        # carries only the accumulated tool_calls + the done signal. Still
+        # yielded when the stream closed WITHOUT done (last_done False) so
+        # the outer retry ladder sees the truncated-attempt shape exactly
+        # like the pre-fix buffered path did.
         final_content = "".join(content_parts)
-        # Leak guard on buffered text when tools present
-        if tool_calls and final_content:
-            final_content = _strip_leaked_calls(final_content)
-        buffered_thinking = "".join(thinking_parts)
-        if buffered_thinking:
-            # Single consolidated reasoning chunk, no live streaming of thoughts
-            yield StreamChunk(
-                content="",
-                thinking=buffered_thinking,
-                tool_calls=[],
-                done=False,
-                finish_reason=None,
-            )
         yield StreamChunk(
-            content=final_content,
+            content="",
             thinking="",
             tool_calls=tool_calls,
             done=last_done,
