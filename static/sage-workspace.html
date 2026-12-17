@@ -1894,7 +1894,7 @@ function artifactErrorMessage(envelope, error_codes) {
   return 'Sage could not generate that artifact. Please try again.';
 }
 
-const ARTIFACT_REQUEST_DEADLINE_MS = 260000;
+const ARTIFACT_REQUEST_DEADLINE_MS = 400000;
 
 async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
   if (!sessionId) {
