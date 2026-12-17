@@ -78,6 +78,21 @@ class Settings(BaseSettings):
         ),
     )
 
+    artifact_timeout_seconds: float = Field(
+        default=240.0,
+        ge=0,
+        validation_alias="SAGE_ARTIFACT_TIMEOUT",
+        description=(
+            "Server-side wall-clock budget, in seconds, for one structured "
+            "artifact generation (POST /api/sessions/{id}/outputs): the "
+            "request_output loop -- attempts plus repair rounds -- is bounded "
+            "from the moment generation starts, mirroring the turn-path F7 "
+            "wall-clock precedent. On overrun the request ends with a "
+            "retryable model_output error carrying issue_code "
+            "generation_timeout. 0 disables the bound."
+        ),
+    )
+
     host: str = "0.0.0.0"
     port: int = 8000
 
