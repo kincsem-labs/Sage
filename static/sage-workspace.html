@@ -57,6 +57,21 @@
 /* queued mid-stream send indicator above the composer */
 .queued-send{font-family:var(--font-mono);font-size:11px;letter-spacing:.04em;color:var(--gold);padding:var(--space-2) var(--space-4) 0}
 
+/* Thinking subtext strip: compact collapsible peek at model reasoning while a
+   turn thinks. Collapsed by default (one muted line); auto-expands on long
+   thinking silence or heavy accumulation, collapses again when the answer
+   streams. Monospace/muted like .thinking-status; gold while auto-expanded,
+   echoing the stalled-state palette. No transitions/animations, so
+   prefers-reduced-motion is respected by construction. */
+.think-strip{font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--meta);padding:var(--space-1) 0 var(--space-2)}
+.think-strip__toggle{font:inherit;letter-spacing:inherit;color:var(--muted);background:none;border:none;padding:0;cursor:pointer}
+.think-strip__toggle::before{content:'\25B8';display:inline-block;margin-right:5px;color:var(--meta)}
+.think-strip.expanded .think-strip__toggle::before{transform:rotate(90deg)}
+.think-strip__toggle:hover,.think-strip.expanded .think-strip__toggle{color:var(--fg)}
+.think-strip.auto .think-strip__toggle{color:var(--gold)}
+.think-strip__body{display:none;white-space:pre-wrap;word-break:break-word;max-height:150px;overflow-y:auto;margin-top:4px;padding-left:12px;font-size:11px;line-height:1.55;color:var(--muted);border-left:1px solid var(--border)}
+.think-strip.expanded .think-strip__body{display:block}
+
 .probe-wrap{max-width:min(920px,92%);width:100%;margin:0 auto var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-3) 0;position:relative}
 .probe-close{position:absolute;top:0;right:0;width:26px;height:26px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);color:var(--meta);font-size:16px;line-height:1;cursor:pointer;display:grid;place-items:center;z-index:2}
 .probe-close:hover{color:var(--fg);border-color:var(--accent)}
@@ -434,6 +449,14 @@ let sse_last_event_at = 0;
 let stall_timer = null;
 let stall_announced = false;
 let stall_prev_status = '';
+/* Thinking subtext strip state (per turn; view layer only, never persisted) */
+const THINK_SILENCE_EXPAND_MS = 20000;  // auto-expand after this much thinking silence
+const THINK_LEN_EXPAND = 400;           // …or once this much reasoning has accumulated
+const THINK_TAIL_CHARS = 600;           // visible window: last N sanitized chars
+const THINK_RAW_CAP = 4000;             // bound memory on very long reasoning streams
+let think_strip = null;                 // { root, body, toggle, raw, expanded, user_set }
+let think_last_at = 0;
+let think_timer = null;
 let artifacts = [];
 let artifactCounter = 0;
 let last_math_typeset = 0;
@@ -1406,6 +1429,109 @@ function stopStallWatch() {
   if (stopBtn) stopBtn.classList.remove('prominent');
 }
 
+/* ---- thinking subtext strip -------------------------------------------
+   Model reasoning deltas ({type:'thinking'}) used to be discarded here;
+   they now feed a compact collapsible strip so a long-thinking turn shows
+   progress instead of a frozen-looking pill. Pure view layer: nothing is
+   persisted and no other wire handling changes. Reasoning text is untrusted:
+   it is rendered via textContent ONLY (never innerHTML — XSS gate), raw
+   JSON/tool-internals are stripped, and the visible window is tail-capped.
+   Collapsed by default; auto-expands on ~20s of thinking silence or >400
+   accumulated chars; collapses again when the answer starts streaming. */
+function think_sanitize(raw) {
+  let t = String(raw == null ? '' : raw);
+  t = t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');                       // control chars
+  t = t.replace(/<[^<>]*(?:antml|invoke|parameter|function_call|tool_call)[^<>]*>/gi, ''); // tool markup
+  t = t.replace(/\{[^{}\n]*\}/g, m => (/"/.test(m) && /\w+"\s*:/.test(m)) ? '\u2026' : m); // inline json-ish
+  t = t.replace(/"[A-Za-z0-9_\-]+"\s*:\s*(?:"[^"]{0,200}"|[-\w.]+)/g, '\u2026');          // loose key:value pairs
+  t = t.replace(/[A-Za-z0-9+/]{60,}={0,2}/g, '\u2026');                                    // base64-ish blobs
+  t = t.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  if (t.length > THINK_TAIL_CHARS) t = '\u2026' + t.slice(-THINK_TAIL_CHARS);
+  return t;
+}
+function think_build() {
+  const root = document.createElement('div');
+  root.className = 'think-strip';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'think-strip__toggle';
+  toggle.setAttribute('aria-expanded', 'false');
+  toggle.textContent = 'thinking';
+  const body = document.createElement('div');
+  body.className = 'think-strip__body';
+  body.setAttribute('aria-live', 'polite');
+  toggle.addEventListener('click', () => {
+    if (!think_strip) return;
+    think_strip.user_set = true;           // a manual choice wins for this turn
+    think_set_expanded(!think_strip.expanded);
+  });
+  root.appendChild(toggle);
+  root.appendChild(body);
+  return { root, toggle, body };
+}
+function think_mount() {
+  if (!think_strip) return;
+  const sm = document.getElementById('streaming-msg');
+  if (sm) {
+    const b = sm.querySelector('.msg__bubble');
+    sm.insertBefore(think_strip.root, b || null);   // above the bubble, never inside it
+    return;
+  }
+  const ind = document.getElementById('typing-indicator');
+  const bub = ind && ind.querySelector('.msg__bubble');
+  if (bub) bub.insertBefore(think_strip.root, bub.firstChild);
+}
+function think_set_expanded(on) {
+  if (!think_strip) return;
+  think_strip.expanded = !!on;
+  think_strip.root.classList.toggle('expanded', think_strip.expanded);
+  think_strip.toggle.setAttribute('aria-expanded', String(think_strip.expanded));
+}
+function think_auto_expand() {
+  if (!think_strip || think_strip.user_set || think_strip.expanded) return;
+  think_set_expanded(true);
+  think_strip.root.classList.add('auto');    // gold tint marks auto-expansion
+}
+function think_ensure() {
+  if (think_strip) return think_strip;
+  think_strip = Object.assign({ raw: '', expanded: false, user_set: false }, think_build());
+  think_mount();
+  return think_strip;
+}
+function think_note(delta) {
+  const piece = typeof delta === 'string' ? delta : (delta == null ? '' : String(delta));
+  if (!piece) return;
+  const s = think_ensure();
+  if (!s.root.isConnected) think_mount();    // typing indicator was recycled mid-turn
+  s.raw += piece;
+  if (s.raw.length > THINK_RAW_CAP) s.raw = s.raw.slice(-THINK_RAW_CAP);
+  think_last_at = Date.now();
+  s.body.textContent = think_sanitize(s.raw);   // textContent only: no HTML injection
+  if (!think_timer) think_timer = setInterval(think_tick, 2000);
+  if (s.raw.length >= THINK_LEN_EXPAND) think_auto_expand();
+}
+function think_tick() {
+  if (!think_strip) { think_stop_timer(); return; }
+  if (Date.now() - think_last_at >= THINK_SILENCE_EXPAND_MS) think_auto_expand();
+}
+function think_stop_timer() { if (think_timer) { clearInterval(think_timer); think_timer = null; } }
+/* Answer streaming began: park the strip above the bubble (it died with the
+   typing indicator if it lived there) and collapse it again. */
+function think_answer_started() {
+  think_stop_timer();
+  if (!think_strip) return;
+  const sm = document.getElementById('streaming-msg');
+  const b = sm && sm.querySelector('#streaming-bubble');
+  if (sm && b && think_strip.root.parentNode !== sm) sm.insertBefore(think_strip.root, b);
+  think_set_expanded(false);
+  think_strip.root.classList.remove('auto');
+}
+function think_turn_end() {
+  think_stop_timer();
+  think_strip = null;
+  think_last_at = 0;
+}
+
 function label_for_chunk(chunk_id, chunks) {
   const match = (chunks || []).find(c => c && (c.id === chunk_id || c.chunk_id === chunk_id));
   if (!match) return `chunk ${String(chunk_id ?? '').slice(0, 8)}`;
@@ -1911,6 +2037,7 @@ async function sendMessage() {
   pendingCards = [];           // fresh render queue per turn
   pendingReviewCards = [];     // fresh review-card queue per turn
   pendingFigures = [];         // fresh figure queue per turn
+  think_turn_end();            // fresh thinking-strip state per turn
   streaming = true;
   sendBtn.style.display = 'none';
   if (stopBtn) stopBtn.style.display = 'grid';
@@ -1944,6 +2071,8 @@ async function sendMessage() {
             // Real answer streaming now, drop the transient thinking line
             const tl = bubble.querySelector('.thinking-line'); if (tl) tl.remove();
             const sl = bubble.querySelector('.tool-status-line'); if (sl) sl.remove();
+            // …and collapse the thinking strip back down above the bubble
+            think_answer_started();
           }
           fullText += ev.delta || '';
           // convert inline [cit:...] markers to chips live, not only on the final
@@ -1966,8 +2095,9 @@ async function sendMessage() {
           const cid = ev.chunk_id !== undefined ? ev.chunk_id : ev.id;
           if (cid !== undefined && cid !== null && !citation_ids.some(existing => existing === cid)) citation_ids.push(cid);
         } else if (ev.type === 'thinking') {
-          // Thinking is intentionally NOT displayed. single clean output per turn.
-          void ev;
+          // Reasoning feeds the collapsible subtext strip (collapsed by default,
+          // auto-expands on long silence/length, textContent-only rendering).
+          think_note(ev.thinking);
         } else if (ev.type === 'tool_call') {
           setTurnStatus(tool_status_text(ev));
         } else if (ev.type === 'tool_result') {
@@ -2013,7 +2143,7 @@ async function sendMessage() {
           // polished word-entrance on the persisted message still plays below.
           const text = String(ev.text || '');
           if (text) {
-            if (!bubble_started) { removeTypingIndicator(); bubble = addStreamingMessage(); bubble_started = true; }
+            if (!bubble_started) { removeTypingIndicator(); bubble = addStreamingMessage(); bubble_started = true; think_answer_started(); }
             fullText = dedupeQuestionText(text);   // drop the check question restated in prose
             bubble.innerHTML = sanitize_html(renderMd(fullText));
             render_math(false);
@@ -2600,16 +2730,24 @@ function applyLiveGrade(grade) {
   label.textContent = grade.outcome === 'correct' ? '\u2713 correct'
     : grade.outcome === 'incorrect' ? '\u2717 incorrect'
     : (grade.outcome || 'answered');
+  let explain_el = null;
   if (grade.outcome === 'incorrect' && grade.explanation) {
     const explain = document.createElement('div');
     explain.className = 'artifact-card__quiz-explain';
     explain.textContent = `Not quite. ${grade.explanation}`;
     card.querySelector('.artifact-card__content').appendChild(explain);
+    explain_el = explain;
   }
   card.querySelector('.artifact-card__content').appendChild(label);
   render_math(false);
-  // the grade outcome may extend the card below the fold; keep it visible
-  try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
+  // the grade outcome may extend the card below the fold; keep it visible.
+  // On a wrong answer the revealed explanation is what the learner should
+  // read, so it (not just the card top) is the scroll target. Single wiring —
+  // extends the earlier card-level scroll rather than adding a second call.
+  const scroll_target = explain_el || card;
+  requestAnimationFrame(() => {
+    try { scroll_target.scrollIntoView({ behavior: reduced_motion.matches ? 'auto' : 'smooth', block: 'nearest' }); } catch (_) {}
+  });
 }
 
 // chosen answer pre-selected and its outcome, so the clickable buttons a learner
