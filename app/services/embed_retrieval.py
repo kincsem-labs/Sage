@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import math
 import threading
+import time
 from typing import Any
 
 import httpx
@@ -32,6 +33,11 @@ from app.config import Settings
 
 _DEFAULT_EMBED_MODEL = "all-minilm"
 _TIMEOUT_SECONDS = 20.0
+# QA-L3a: health-probe timeout (short: /api/health must never hang on embed)
+# and result cache TTL for the visibility probe, so repeated health calls do
+# not hammer an endpoint that just failed.
+_PROBE_TIMEOUT_SECONDS = 5.0
+_PROBE_CACHE_TTL_SECONDS = 60.0
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -60,6 +66,11 @@ class EmbedFallback:
         self.embed_url = _embed_url_for(settings)
         self.model = _DEFAULT_EMBED_MODEL
         self._available: bool | None = None
+        # QA-L3a: health-probe result cache. ``None`` = never probed; else
+        # (monotonic_ts, ok, detail). Separate from the behavioral
+        # ``_available`` breaker latch on purpose: a probe must not mutate
+        # retrieval semantics, only observability.
+        self._probe_cache: tuple[float, bool, str] | None = None
 
     def _embed_sync(self, inputs: list[str]) -> list[list[float]] | None:
         try:
@@ -76,6 +87,58 @@ class EmbedFallback:
             return [list(map(float, e)) for e in embeddings]
         except Exception:
             return None
+
+    def probe_sync(self) -> tuple[bool, str]:
+        """Cheap embedding-endpoint reachability check for /api/health.
+
+        QA-L3a: a 404 from /api/embed (provider has no embedding model) used
+        to degrade retrieval silently -- the lexical path still answered while
+        the model confabulated about missing files. This probe makes that
+        condition visible WITHOUT touching behavior: it never reads or writes
+        the ``_available`` breaker latch, so retrieval semantics are exactly
+        what they were before. Results cache for _PROBE_CACHE_TTL_SECONDS.
+        The detail string carries only exception type / HTTP status (never
+        hosts or credentials): health is unauthenticated in deployments.
+        """
+        now = time.monotonic()
+        if self._probe_cache is not None:
+            cached_at, ok, detail = self._probe_cache
+            if now - cached_at < _PROBE_CACHE_TTL_SECONDS:
+                return ok, detail
+        try:
+            response = httpx.post(
+                self.embed_url,
+                json={"model": self.model, "input": ["ping"]},
+                timeout=_PROBE_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            data = response.json()
+            ok = bool(data.get("embeddings"))
+            detail = "" if ok else f"embedding endpoint returned no vectors for model '{self.model}'"
+        except httpx.HTTPStatusError as exc:
+            ok = False
+            status = exc.response.status_code if exc.response is not None else "?"
+            detail = (
+                f"embedding endpoint responded {status} for model "
+                f"'{self.model}'; semantic retrieval is disabled"
+            )
+        except Exception as exc:
+            ok = False
+            detail = (
+                f"embedding endpoint unreachable ({type(exc).__name__}); "
+                f"semantic retrieval is disabled"
+            )
+        self._probe_cache = (now, ok, detail)
+        return ok, detail
+
+    async def probe(self) -> tuple[bool, str]:
+        """Async twin of ``probe_sync``; the HTTP round-trip stays off-loop."""
+        now = time.monotonic()
+        if self._probe_cache is not None:
+            cached_at, ok, detail = self._probe_cache
+            if now - cached_at < _PROBE_CACHE_TTL_SECONDS:
+                return ok, detail
+        return await asyncio.to_thread(self.probe_sync)
 
     @staticmethod
     def _chunk_texts(chunks: list[dict[str, Any]]) -> list[str]:
@@ -195,3 +258,18 @@ def reset_embed_fallbacks() -> None:
     """Drop cached singletons (test isolation)."""
     with _registry_lock:
         _fallback_registry.clear()
+
+
+async def embed_availability_warning(settings: Settings) -> str:
+    """QA-L3a: one operator-facing line when semantic retrieval is down.
+
+    Returns "" when embeddings answer normally; otherwise a warning sentence
+    for /api/health's ``warnings`` field (e.g. ollama without an embedding
+    model answers /api/embed with 404 and RAG silently degrades to lexical).
+    Best-effort: never raises, so health stays alive even if probing explodes.
+    """
+    try:
+        ok, detail = await get_embed_fallback(settings).probe()
+        return detail if not ok else ""
+    except Exception:
+        return ""
