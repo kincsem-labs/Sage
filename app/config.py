@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     )
 
     artifact_timeout_seconds: float = Field(
-        default=240.0,
+        default=360.0,
         ge=0,
         validation_alias="SAGE_ARTIFACT_TIMEOUT",
         description=(
@@ -87,7 +87,10 @@ class Settings(BaseSettings):
             "artifact generation (POST /api/sessions/{id}/outputs): the "
             "request_output loop -- attempts plus repair rounds -- is bounded "
             "from the moment generation starts, mirroring the turn-path F7 "
-            "wall-clock precedent. On overrun the request ends with a "
+            "wall-clock precedent. Default 360 s leaves headroom over idle-box "
+            "measurements of typical figure generation (up to ~230 s at 66de498) "
+            "for provider contention; the #91 stall-bound invariant is unchanged "
+            "-- only the threshold moved. On overrun the request ends with a "
             "retryable model_output error carrying issue_code "
             "generation_timeout. 0 disables the bound."
         ),
