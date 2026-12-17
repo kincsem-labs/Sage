@@ -9,7 +9,17 @@ from fsrs import Card, Rating, Scheduler
 from app.db import rows_to_dicts
 from app.services import mastery
 from app.util import new_id, utc_now
+import logging
 
+logger = logging.getLogger("app")
+
+
+def _log_exc(logger, exc: BaseException, context: str) -> None:
+    """Best-effort failure breadcrumb (audit item R-10). Never raises."""
+    try:
+        logger.warning("%s: %s: %r", context, type(exc).__name__, exc)
+    except Exception:  # pragma: no cover - logging must never throw
+        pass
 # Map Sage quiz outcomes to FSRS ratings.
 OUTCOME_TO_RATING = {
     "correct": Rating.Good,   # recalled it, schedule out
@@ -309,8 +319,8 @@ def mastery_panel(conn: sqlite3.Connection, session_id: str) -> dict:
                 if bucket["retrievability"] is None
                 else max(bucket["retrievability"], retr)
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            _log_exc(logger, _exc, 'review')
 
     topics = []
     for r in mt_rows:

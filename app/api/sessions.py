@@ -13,7 +13,17 @@ from app.llm.client import LLMClient, get_llm_client
 from app.models import GroundingMode, Session, SessionCreate
 from app.services.sessions import SessionService
 from app.api.deps import require_configured
+import logging
 
+logger = logging.getLogger("app")
+
+
+def _log_exc(logger, exc: BaseException, context: str) -> None:
+    """Best-effort failure breadcrumb (audit item R-10). Never raises."""
+    try:
+        logger.warning("%s: %s: %r", context, type(exc).__name__, exc)
+    except Exception:  # pragma: no cover - logging must never throw
+        pass
 router = APIRouter()
 
 
@@ -73,8 +83,8 @@ async def bulk_delete_sessions(
             llm.cancel_inflight(sid)
             service.delete(sid)
             deleted += 1
-        except Exception:
-            pass
+        except Exception as _exc:
+            _log_exc(logger, _exc, 'sessions')
     return {"deleted": deleted}
 
 
