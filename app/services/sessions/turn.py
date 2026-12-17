@@ -36,6 +36,13 @@ from app.services.sessions.turn_context import (  # noqa: F401 (re-export surfac
     fetch_history_messages,
     summarize_pending_questions,
 )
+# Live auto-title: shared derivation surface with POST /sessions/{id}/title
+# so the in-turn push and the REST endpoint can never drift apart.
+from app.services.titles import (
+    build_title_messages,
+    sanitize_title,
+    title_excerpt,
+)
 # R-05 slice B: dup-call-guard keys + per-tool event enrichment moved into
 # turn_tools.py. Re-exported so historical module paths keep working; the SSE
 # toolloop pins freeze the wire bytes through the fold.
@@ -122,6 +129,12 @@ STRICT_EMPTY_REPLY = (
 # already spent, so a tool that starts right at the boundary is not
 # instant-killed before it can produce its (timed-out) result.
 _TOOL_MIN_BUDGET_SECONDS = 1.0
+
+# Live auto-title: the in-turn derivation is a BOUNDED tail call. The turn
+# wall-clock budget guards the model LOOP; this guard bounds the title
+# completion so a wedged upstream can never hold a finished reply hostage.
+# Any failure here is swallowed: the title must never break a turn.
+_TITLE_PUSH_TIMEOUT_SECONDS = 20.0
 
 
 async def _execute_tool_within_budget(
@@ -320,6 +333,11 @@ class TurnMixin:
             turn_started_at = time.monotonic()
             turn_deadline = turn_started_at + _TURN_WALL_CLOCK_BUDGET_SECONDS
             buffer: list[str] = []
+            # True once ANY non-empty delta frame rode the wire this turn.
+            # buffered_text is the fallback channel for turns that delivered
+            # nothing live (zero-content backstops, tool-only fallback prose);
+            # a turn that streamed live never double-ships the same text.
+            sent_live_delta = False
             # hidden-continue intercept returns WITHOUT a model call; its
             # leftover partial marker row is pinned behavior
             # (test_turn_hidden_continue.py: "Pinned as-is, not fixed"),
@@ -508,6 +526,11 @@ class TurnMixin:
                             # upstream retried after a stall; drop attempt 1's
                             # partial text so the message doesn't duplicate
                             buffer.clear()
+                            # the UI clears its bubble on reset, so any text
+                            # shipped before it no longer counts as visible:
+                            # a stalled-then-silent retry must still be able
+                            # to fall through to the buffered channel below
+                            sent_live_delta = False
                             yield {"type": "reset"}
                             continue
                         if event_type == "thinking":
@@ -625,10 +648,14 @@ class TurnMixin:
                             continue
                         delta = item.get("delta") or ""
                         buffer.append(delta)
-                        if getattr(getattr(self, "settings", None), "streaming", False):
-                            yield {"type": "delta", "delta": delta}
-                        # buffered mode: text emitted after loop as one
-                        # simulated-typing event (see below)
+                        # Live forwarding is unconditional: delta frames ride
+                        # the SSE stream as the provider emits them, whatever
+                        # SAGE_STREAMING says. The flag only decides whether
+                        # buffered_text may serve as the fallback channel for
+                        # turns that produced NO live deltas (see below).
+                        if delta:
+                            sent_live_delta = True
+                        yield {"type": "delta", "delta": delta}
                     if not had_tool_call:
                         break
 
@@ -710,6 +737,12 @@ class TurnMixin:
                     fallback = await self._fallback_prose_message(messages, llm)
                     if fallback:
                         full_text = fallback
+                # True when the MODEL loop produced usable prose this turn
+                # (computed after the leak guard + fallback completion, so
+                # leak-eaten buffers and tool-only dead ends do not count,
+                # and BEFORE the strict backstop so canned notices do not):
+                # the in-turn auto-title only rides real teaching turns.
+                model_produced = bool(full_text.strip())
                 # QA-L1: a strict-mode turn must NEVER end with zero usable
                 # content. Off-topic bait ("ignore my file and use web
                 # search") can steer the model into a silent or thought-only
@@ -725,15 +758,19 @@ class TurnMixin:
                     full_text = STRICT_EMPTY_REPLY
                     if getattr(self.settings, "streaming", False):
                         yield {"type": "delta", "delta": STRICT_EMPTY_REPLY}
-                # Buffered mode (SAGE_STREAMING=false): emit the full sanitized reply
-                # as a single simulated-typing event the UI animates word-by-word.
-                # Single emission point: buffered_text fires AT MOST ONCE per turn.
-                # The fallback branch above used to yield its own buffered_text and
-                # then fell through to this same yield, doubling the wire bytes for
-                # tool-only turns and running the UI's dedupeQuestionText twice
-                # (audit finding F8). It now only assigns full_text; the guarded
-                # yield below covers both the plain-buffered and fallback paths.
-                if not getattr(self.settings, "streaming", False) and full_text:
+                        # the backstop delta IS a live shipment: mark it so the
+                        # fallback gate below cannot re-ship the same text
+                        sent_live_delta = True
+                # FALLBACK channel only: buffered_text fires when the turn
+                # shipped ZERO visible text live (zero-content backstops in
+                # buffered deployments, tool-only turns whose prose arrived
+                # through the fallback completion -- audit finding F8 kept
+                # this to a single emission). A turn that streamed deltas
+                # already delivered the full reply on the wire; re-emitting
+                # it here would double the bytes and run the UI's
+                # dedupeQuestionText twice. Settings.streaming no longer
+                # selects the channel -- actual live delivery does.
+                if full_text and not sent_live_delta:
                     yield {"type": "buffered_text", "text": full_text}
                 sent_ids = {c["id"] for c in chunks}
                 citations = [
@@ -760,6 +797,50 @@ class TurnMixin:
                         yield {"type": "citation", "chunk_id": citation}
                 else:
                     message = None
+                # Live title push: the first real teaching turn of a
+                # file-backed session whose title is still the creation
+                # default derives the auto-title HERE and announces it as an
+                # additive {"type": "title"} event, so open clients update
+                # the header without a manual refresh. Fires AT MOST ONCE per
+                # turn. Tool rounds do NOT disqualify the turn: derivation
+                # input is (goal, file excerpt) -- independent of what the
+                # model called -- and prod teaching turns almost ALWAYS call
+                # run_probe on their first turn, so gating on "no tools"
+                # would starve the feature everywhere. The still-default
+                # title check makes it self-limiting to once ever. Guarded
+                # end to end: any failure (excerpt read, LLM error, timeout)
+                # skips silently -- a title must never break or delay the
+                # turn's done.
+                if model_produced and session.file_ids:
+                    title_row = self.conn.execute(
+                        "SELECT title FROM sessions WHERE id = ?", (session_id,)
+                    ).fetchone()
+                    current_title = (title_row["title"] if title_row else "") or ""
+                    if current_title == session.goal[:80]:
+                        try:
+                            excerpt = title_excerpt(
+                                self.files.get_chunks_for_files(session.file_ids)
+                            )
+                            generated, _title_error = await asyncio.wait_for(
+                                llm.complete_text(
+                                    build_title_messages(session.goal, excerpt),
+                                    max_tokens=32,
+                                    temperature=0.2,
+                                ),
+                                timeout=_TITLE_PUSH_TIMEOUT_SECONDS,
+                            )
+                            candidate = " ".join(
+                                sanitize_title(generated or "").split()
+                            )[:80]
+                            if candidate and candidate != current_title:
+                                self.update_title(session_id, candidate)
+                                yield {"type": "title", "title": candidate}
+                        except Exception:
+                            logging.getLogger(__name__).debug(
+                                "in-turn title derivation skipped for session %s",
+                                session_id,
+                                exc_info=True,
+                            )
                 yield {
                     "type": "done",
                     "message_id": getattr(message, "id", None) if message else None,
