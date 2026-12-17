@@ -4,7 +4,8 @@ import sqlite3
 
 from fastapi import APIRouter, Depends
 
-from app.api.deps import handle_value_error, require_configured
+from app.api.deps import require_configured
+from app.errors import ValidationError
 from app.config import Settings, get_app_settings
 from app.db import get_conn
 from app.llm.client import LLMClient, get_llm_client
@@ -23,7 +24,7 @@ async def advance(
     try:
         return service.advance(session_id)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/continue")
@@ -36,7 +37,7 @@ async def continue_after_remediate(
     try:
         return service.continue_after_remediate(session_id)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/complete")
@@ -49,7 +50,7 @@ async def complete_session(
     try:
         return service.complete(session_id)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/quiz/{question_id}/hint")
@@ -65,7 +66,7 @@ async def quiz_hint(
     try:
         return await service.hint(session_id, question_id, llm)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/quiz/{question_id}/worked-example")
@@ -81,7 +82,7 @@ async def quiz_worked_example(
     try:
         return await service.worked_example(session_id, question_id, llm)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/quiz/{question_id}/walkthrough")
@@ -97,7 +98,7 @@ async def quiz_walkthrough(
     try:
         return await service.walkthrough(session_id, question_id, llm)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/quiz/{question_id}/ladder")
@@ -111,7 +112,7 @@ async def quiz_ladder(
     try:
         return service.ladder(session_id, question_id)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/quiz/{question_id}/reveal")
@@ -125,7 +126,7 @@ async def quiz_reveal(
     try:
         return service.reveal(session_id, question_id)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/quiz/{question_id}/skip")
@@ -139,4 +140,4 @@ async def quiz_skip(
     try:
         return service.skip_quiz(session_id, question_id)
     except ValueError as exc:
-        raise handle_value_error(exc)
+        raise ValidationError(str(exc)) from exc
