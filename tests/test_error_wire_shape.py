@@ -73,14 +73,31 @@ def test_complete_with_nothing_completed_returns_pinned_envelope(client, fresh_s
     _assert_envelope(r.json(), contains="completed topics")
 
 
-def test_handler_helper_still_maps_plain_strings(client, monkeypatch):
-    # handle_value_error remains the single choke point for wrapped routes:
-    # whatever message the service raises must arrive verbatim in .message.
-    from app.api.deps import handle_value_error
+def test_validation_error_maps_plain_strings_verbatim(client, monkeypatch):
+    # ValidationError is the single choke point for wrapped routes since R-04:
+    # whatever message the service raises must arrive verbatim in .message of
+    # the pinned envelope (previously via deps.handle_value_error).
+    from app.errors import ValidationError
 
-    exc = handle_value_error(ValueError("verbatim-marker-123"))
+    exc = ValidationError("verbatim-marker-123")
     assert exc.status_code == 400
-    assert exc.detail == "verbatim-marker-123"
+    assert exc.code == "http_error"
+    assert exc.message == "verbatim-marker-123"
+    assert exc.detail is None
+    assert exc.retryable is False
+
+
+def test_validation_error_envelope_byte_identical_to_legacy_chain():
+    # The legacy chain was HTTPException(400, str(exc)) -> on_http_error ->
+    # _error_body("http_error", masked_message, None, False). ValidationError +
+    # on_sage_error must produce exactly that body -- not merely same-shaped.
+    from app.errors import _error_body, ValidationError
+
+    msg = "advance requires phase 'teach', got 'quiz'"
+    expected = _error_body("http_error", msg, None, False)
+    exc = ValidationError(msg)
+    actual = _error_body(exc.code, exc.message, exc.detail, exc.retryable)
+    assert actual == expected
 
 
 def test_review_grade_bad_outcome_keeps_http_exception_surface(client, fresh_session_id):

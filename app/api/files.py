@@ -5,7 +5,7 @@ import sqlite3
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.api.deps import handle_value_error
+from app.errors import ValidationError
 from app.config import Settings, get_app_settings
 from app.db import get_conn, row_to_dict
 from app.errors import FileTooLargeError, NotFoundError
@@ -61,7 +61,7 @@ async def upload_files(
                 )
             )
         except ValueError as exc:
-            raise handle_value_error(exc)
+            raise ValidationError(str(exc)) from exc
     return results
 
 
