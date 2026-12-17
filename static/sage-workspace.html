@@ -2787,6 +2787,14 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
       }
     }
     function toggle_grounding_mode(){
+      if(streaming){
+        // B7: mode switch mid-reply applies ambiguously; refuse with feedback
+        const btn = document.getElementById('mode-btn');
+        if(btn) btn.title = 'Finish the current reply before switching modes';
+        setComposerStatus('Can\'t change mode while Sage is replying.');
+        setTimeout(()=>{ setComposerStatus(''); },2500);
+        return;
+      }
       set_grounding_mode(current_grounding === 'strict' ? 'grounded' : 'strict');
     }
     function enable_strict_mode(){
