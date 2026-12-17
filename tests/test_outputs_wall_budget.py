@@ -130,7 +130,7 @@ def test_outputs_endpoint_returns_retryable_timeout_envelope(tmp_path):
 
 
 def test_budget_knob_contract():
-    assert Settings(api_key="k", api_url="http://x/v1", model="m").artifact_timeout_seconds == 240.0
+    assert Settings(api_key="k", api_url="http://x/v1", model="m").artifact_timeout_seconds == 360.0
     import os
 
     os.environ["SAGE_ARTIFACT_TIMEOUT"] = "7.5"
