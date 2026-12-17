@@ -4,7 +4,6 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.api.deps import handle_value_error
 from app.config import Settings, get_app_settings
 from app.db import get_conn, row_to_dict
 from app.services import review as review_service
