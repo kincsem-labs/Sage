@@ -72,6 +72,11 @@ class HealthReport(BaseModel):
     # startup problems surfaced verbatim so a misconfigured deployment is
     # diagnosable from the health endpoint instead of a cryptic chat error
     problems: list[str] = Field(default_factory=list)
+    # QA-L3a: runtime degradations that do NOT flip ``status`` (the app still
+    # serves; e.g. the embedding endpoint 404s and RAG silently degrades to
+    # lexical). Previously invisible -- operators discovered it only via user
+    # complaints about "missing" uploads. Additive field.
+    warnings: list[str] = Field(default_factory=list)
     checked_at: str
 
 

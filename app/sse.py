@@ -44,6 +44,22 @@ async def heartbeat(
             await next_task
         except BaseException:
             pass
+        # QA-L2: close the INNER turn generator eagerly. Without this, a
+        # mid-stream client disconnect abandons us parked at a yield while
+        # holding the last item; the inner generator's finally (persist +
+        # ghost-row discard + end_inflight) then waited for async-gen GC
+        # finalization -- the window in which empty partial rows stayed
+        # queryable and rendered as blank bubbles on reload. aclose() drives
+        # GeneratorExit through those cleanup handlers right now; it is a
+        # no-op on an exhausted or already-closed generator.
+        close = getattr(iterator, "aclose", None)
+        if callable(close):
+            try:
+                await close()
+            except Exception:
+                logger.debug(
+                    "turn generator close raced the disconnect", exc_info=True
+                )
 
 
 def sse_response(gen: AsyncIterator[dict[str, Any]]) -> StreamingResponse:
