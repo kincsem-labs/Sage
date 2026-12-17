@@ -540,6 +540,22 @@ class SessionService(TurnMixin):
         )
         self.conn.commit()
 
+    def discard_empty_partial(self, session_id: str, client_msg_id: str) -> bool:
+        """Delete a placeholder assistant row that never received content.
+
+        Cancelled or empty-completion turns would otherwise leave
+        role='assistant', content='', partial=1 rows behind forever. Rows
+        holding real partial text stay (the retry flow depends on them);
+        finalized rows (partial=0) are immune via the WHERE clause.
+        """
+        cursor = self.conn.execute(
+            "DELETE FROM messages WHERE session_id = ? AND client_msg_id = ? "
+            "AND role = 'assistant' AND partial = 1 AND TRIM(content) = ''",
+            (session_id, client_msg_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
     def find_message(self, session_id: str, client_msg_id: str) -> dict | None:
         row = self.conn.execute(
             "SELECT * FROM messages WHERE session_id = ? AND client_msg_id = ?",

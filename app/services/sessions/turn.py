@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -13,6 +14,7 @@ from app.errors import (
     GenerationCancelled,
     NotFoundError,
     ProviderError,
+    StreamIdleError,
 )
 from app.llm.client.leak_guard import _strip_leaked_calls
 from app.llm.messages import (
@@ -94,6 +96,113 @@ _TURN_BUDGET_MESSAGE = (
     "This reply took too long to generate. Please try again."
 )
 
+# App-side stream idle watchdog message (B2-backend). The client's own
+# per-read timeouts are retryable provider errors; a stall detected HERE --
+# no item from llm.stream_chat for stream_idle_timeout seconds -- ends the
+# turn once through the existing _error_event path with retryable=False.
+_STREAM_IDLE_MESSAGE = (
+    "The model stopped responding mid-reply. Please try again."
+)
+
+
+async def _watch_one_read(
+    iterator: AsyncIterator,
+    idle_seconds: float,
+    stop_state: dict,
+    current_read: list,
+):
+    """One ``__anext__()`` bounded by the idle timer and the Stop signal.
+
+    Deliberately NOT built on asyncio.wait over multiple futures: racing
+    the read task against an Event.wait future deadlocked under 3.11 when
+    both became ready in the same loop pass. Instead the read is awaited
+    directly and two cancellation sources can interrupt it:
+
+    - the idle timer (loop.call_later) cancels the pending read on expiry
+      -> StreamIdleError;
+    - the shared stop watcher (fires when cancel_event is set by a user
+      Stop or an upstream disconnect) cancels it -> GenerationCancelled,
+      so a stalled stream cannot outlive a Stop press by up to a full
+      idle window.
+
+    Cancelling the pending read DELIVERS CancelledError into the upstream
+    generator's frame, so its finally chain closes the HTTP stream before
+    the turn unwinds. StopAsyncIteration and genuine upstream exceptions
+    propagate untouched; an outer-task cancellation re-raises as-is.
+    """
+    if stop_state.get("stopped"):
+        raise GenerationCancelled(
+            "Generation cancelled by the user or a client disconnect."
+        )
+    pending = asyncio.ensure_future(iterator.__anext__())
+    current_read[0] = pending
+    state: dict = {"idle": False}
+
+    def _fire_idle() -> None:
+        state["idle"] = True
+        if not pending.done():
+            pending.cancel()
+
+    handle: asyncio.TimerHandle | None = None
+    if idle_seconds > 0:
+        handle = asyncio.get_running_loop().call_later(idle_seconds, _fire_idle)
+    try:
+        return await pending
+    except asyncio.CancelledError:
+        if stop_state.get("stopped"):
+            raise GenerationCancelled(
+                "Generation cancelled by the user or a client disconnect."
+            )
+        if state["idle"]:
+            raise StreamIdleError(_STREAM_IDLE_MESSAGE)
+        raise
+    finally:
+        if handle is not None:
+            handle.cancel()
+        if not pending.done():
+            pending.cancel()
+
+
+async def _iter_stream_items(
+    stream: AsyncIterator,
+    idle_seconds: float,
+    cancel_event: asyncio.Event | None = None,
+) -> AsyncIterator:
+    """Transparent passthrough of ``stream`` items under an idle watchdog.
+
+    Normal flow yields byte-identical items with zero behavior change;
+    idle_seconds <= 0 disables the timer (the Stop wake still applies when
+    a cancel_event is supplied). A stall past idle_seconds raises
+    StreamIdleError instead of hanging the SSE turn forever.
+    """
+    iterator = stream.__aiter__()
+    stop_state: dict = {"stopped": False}
+    current_read: list = [None]
+
+    watcher: asyncio.Future | None = None
+    if cancel_event is not None:
+
+        def _on_stop(_future: asyncio.Future) -> None:
+            stop_state["stopped"] = True
+            read = current_read[0]
+            if read is not None and not read.done():
+                read.cancel()
+
+        watcher = asyncio.ensure_future(cancel_event.wait())
+        watcher.add_done_callback(_on_stop)
+    try:
+        while True:
+            try:
+                item = await _watch_one_read(
+                    iterator, idle_seconds, stop_state, current_read
+                )
+            except StopAsyncIteration:
+                return
+            yield item
+    finally:
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
+
 # _RESERVED_UI_ARGS / _call_signature now live in turn_tools.py and are
 # re-exported at module top (historical access paths keep working).
 
@@ -156,6 +265,15 @@ class TurnMixin:
             # between tool-loop iterations below (never mid-stream).
             turn_started_at = time.monotonic()
             buffer: list[str] = []
+            # hidden-continue intercept returns WITHOUT a model call; its
+            # leftover partial marker row is pinned behavior
+            # (test_turn_hidden_continue.py: "Pinned as-is, not fixed"),
+            # so the empty-row cleanup below spares exactly that path.
+            intercept_without_model = False
+            # B2-backend: app-side idle watchdog window for stream items.
+            idle_seconds = float(
+                getattr(self.settings, "stream_idle_timeout", 0.0) or 0.0
+            )
             try:
                 existing_marker = self.find_message(session_id, client_msg_id)
                 if existing_marker is None:
@@ -184,6 +302,7 @@ class TurnMixin:
                         client_msg_id,
                     )
                     if hidden_events is not None:
+                        intercept_without_model = True
                         for event in hidden_events:
                             yield event
                         return
@@ -310,11 +429,17 @@ class TurnMixin:
                         )
                         raise ProviderError("timeout", _TURN_BUDGET_MESSAGE)
                     had_tool_call = False
-                    async for item in llm.stream_chat(
+                    # B2-backend: every item read is bounded by the idle
+                    # window (and woken instantly by Stop via cancel_event).
+                    # Normal flow passes items through byte-identically.
+                    stream = llm.stream_chat(
                         messages,
                         session_id=session_id,
                         cancel_event=cancel_event,
                         tools=turn_tools,
+                    )
+                    async for item in _iter_stream_items(
+                        stream, idle_seconds, cancel_event
                     ):
                         if await is_disconnected():
                             llm.cancel_inflight(session_id)
@@ -570,6 +695,11 @@ class TurnMixin:
                 }
             except GenerationCancelled as exc:
                 yield _error_event(exc)
+            except StreamIdleError as exc:
+                # B2-backend: app-side idle watchdog fired. Clean terminal
+                # signal through the SAME SSE error path as every other
+                # failure; the frontend gains no new event shape.
+                yield _error_event(exc)
             except ProviderError as exc:
                 yield _error_event(exc)
             except Exception:  # noqa: BLE001 - never crash the SSE stream
@@ -582,6 +712,14 @@ class TurnMixin:
                 )
             finally:
                 self.persist_partial_content(session_id, client_msg_id, "".join(buffer))
+                # B3: a cancelled or zero-content turn must not leave its
+                # placeholder row behind. persist_partial_content above only
+                # writes NON-empty buffers, so any row still sitting at
+                # partial=1 with blank content never received anything: the
+                # ghost-row delete. Rows holding real partial text (retry
+                # flow) and finalized rows (partial=0) are immune.
+                if not intercept_without_model:
+                    self.discard_empty_partial(session_id, client_msg_id)
                 llm.end_inflight(session_id)
         finally:
             self.conn.close()

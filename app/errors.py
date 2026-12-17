@@ -137,6 +137,20 @@ class GenerationCancelled(SageError):
     retryable = True
 
 
+class StreamIdleError(SageError):
+    """Upstream went silent mid-turn past the app-side idle watchdog.
+
+    Distinct from ProviderError("timeout"): the client's own read timeouts
+    are retryable, but an item-arrival stall detected at the TURN level is
+    surfaced once with retryable=False per the QA spec. Envelope keys are
+    unchanged ({code, message, detail, retryable}); detail stays None.
+    """
+
+    status_code = 504
+    code = "timeout"
+    retryable = False
+
+
 def _error_body(code: str, message: str, detail: Any, retryable: bool) -> dict:
     return {
         "error": {

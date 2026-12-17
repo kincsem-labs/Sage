@@ -45,6 +45,32 @@ from app.llm.client.utils import (
 )
 
 logger = logging.getLogger("app")
+_ACLOSE_RACE_MARK = "asynchronous generator is already running"
+
+
+async def _aclose_stream(stream: Any) -> None:
+    """Close a provider stream, tolerating the stop-path aclose race.
+
+    Cancelling an in-flight anext read and immediately closing the same
+    async generator surfaces CPython's 'aclose(): asynchronous generator
+    is already running' RuntimeError. That exact condition is expected on
+    the cancel/stop path and drops to debug; every other close failure
+    keeps its warning so real errors are never masked.
+    """
+    aclose = getattr(stream, "aclose", None)
+    if not callable(aclose):
+        return
+    try:
+        await aclose()
+    except RuntimeError as exc:
+        if _ACLOSE_RACE_MARK in str(exc):
+            logger.debug("stream aclose raced an in-flight read; ignored")
+        else:
+            _log_exc(logger, exc, "core")
+    except Exception as _exc:
+        _log_exc(logger, _exc, "core")
+
+
 def _log_exc(logger, exc: BaseException, context: str) -> None:
     """Best-effort failure breadcrumb (audit item R-10). Never raises."""
     try:
@@ -604,12 +630,7 @@ class SageOllamaClient(LLMClient):
         finally:
             if pending is not None and not pending.done():
                 pending.cancel()
-            aclose = getattr(stream, "aclose", None)
-            if callable(aclose):
-                try:
-                    await aclose()
-                except Exception as _exc:
-                    _log_exc(logger, _exc, 'core')
+            await _aclose_stream(stream)
         final_content = "".join(content_parts)
         # Leak guard on buffered text when tools present
         if tool_calls and final_content:
