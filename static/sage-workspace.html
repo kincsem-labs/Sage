@@ -9,6 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="sage.js"></script>
+  <script src="sage/api.js"></script>
 <script>window.MathJax={tex:{inlineMath:[['$','$'],['\\(','\\)']],displayMath:[['$$','$$'],['\\[','\\]']]},options:{skipHtmlTags:['script','noscript','style','textarea','pre','code']},startup:{pageReady:()=>MathJax.startup.defaultPageReady()}}</script>
   <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js" async></script>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
@@ -818,7 +819,7 @@ async function loadFileContent(file) {
       doc.textContent = '';
       doc.appendChild(iframe);
     } else {
-      const res = await fetch(`${API}/files/${file.id}/content`);
+      const res = await apiFetch(`/files/${file.id}/content`);
       if (!res.ok) throw new Error('fetch failed');
       const data = await res.json();
       doc.textContent = (data.text || '').trim() || '(no extractable text)';
@@ -1506,7 +1507,7 @@ function openAskMode() {
     if (!questions[0] || !questions[1]) { setComposerError('Enter both questions first.'); return; }
     send.disabled = true; send.textContent = 'Grading…';
     try {
-      const res = await fetch(`${API}/sessions/${sessionId}/learner-questions`, {
+      const res = await apiFetch(`/sessions/${sessionId}/learner-questions`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ questions }),
       });
@@ -1618,7 +1619,7 @@ function start_probe_batch(items, kind_label) {
       // checks grade through the same pipeline as probe/final questions so
       // mastery is recorded and a wrong answer drops the session to remediate;
       // the response colors the card live (right/wrong at submit time)
-      fetch(`${API}/sessions/${sessionId}/quiz/${qid}/answer`, {
+      apiFetch(`/sessions/${sessionId}/quiz/${qid}/answer`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ choice_index: Number(sel), idk: /don'?t know/i.test(String(opts[Number(sel)] || '')) }),
       }).then(r => r.ok ? r.json() : null).then(body => {
@@ -1681,7 +1682,7 @@ async function requestArtifact(kind, prompt, count = 3, allowRetry = true) {
   clearComposerError();
   setTurnStatus(`generating ${kind}...`);
   try {
-    const res = await fetch(`${API}/sessions/${sessionId}/outputs`, {
+    const res = await apiFetch(`/sessions/${sessionId}/outputs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ output_kind: kind, prompt, count }),
@@ -1787,7 +1788,7 @@ async function sendMessage() {
   // Fresh visit without a session: create one on the fly, then continue in place.
   if (!sessionId) {
     try {
-      const sr = await fetch(`${API}/sessions`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({goal: text, grounding_mode: 'grounded'})});
+      const sr = await apiFetch(`/sessions`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({goal: text, grounding_mode: 'grounded'})});
       if (!sr.ok) throw new Error('session create failed');
       const sd = await sr.json();
       sessionId = sd.id || sd.session?.id;
@@ -1831,7 +1832,7 @@ async function sendMessage() {
   streamCtrl = ctrl;
 
   try {
-  const res = await fetch(`${API}/sessions/${sessionId}/turns`, {
+  const res = await apiFetch(`/sessions/${sessionId}/turns`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
        body: JSON.stringify({ message: text, client_msg_id: client_msg_id() }),
@@ -2049,7 +2050,7 @@ async function sendMessage() {
     pending_probe_reply = null;
     queue_probe_reply(reply);
   }
-  if (sessionId && first_turn) { fetch(`${API}/sessions/${sessionId}/title`, { method: 'POST' }).then(loadSessionList_safe).catch(() => {}); }
+  if (sessionId && first_turn) { apiFetch(`/sessions/${sessionId}/title`, { method: 'POST' }).then(loadSessionList_safe).catch(() => {}); }
   // Sync sidebar plan checklist + completion UI with the server after every turn
   refreshSessionUI();
 }
@@ -2080,7 +2081,7 @@ function planRowHtml(n) {
 async function refreshSessionUI() {
   if (!sessionId) return;
   try {
-    const res = await fetch(`${API}/sessions/${sessionId}`);
+    const res = await apiFetch(`/sessions/${sessionId}`);
     const data = await res.json();
     const sess = data.session || data;
     const badge = document.getElementById('phase-badge');
@@ -2196,7 +2197,7 @@ async function gradeReviewBatch(grades) {
   for (const g of grades) {
     try {
       // Grade by card id within this session (per-session mastery/review).
-      await fetch(`${API}/sessions/${sessionId}/review/${g.card_id}/grade`, {
+      await apiFetch(`/sessions/${sessionId}/review/${g.card_id}/grade`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ outcome: g.outcome, latency_ms: g.latency_ms }),
@@ -2223,7 +2224,7 @@ async function renderMasteryPanel() {
   const body = document.getElementById('masteryBody');
   if (!panel || !body) return;
   try {
-    const res = await fetch(`${API}/sessions/${sessionId}/mastery`, { method: 'POST' });
+    const res = await apiFetch(`/sessions/${sessionId}/mastery`, { method: 'POST' });
     const data = await res.json().catch(() => ({ topics: [] }));
     const topics = Array.isArray(data.topics) ? data.topics : [];
     if (!topics.length) { panel.hidden = true; body.innerHTML = ''; return; }
@@ -2339,7 +2340,7 @@ async function buildLessonSummary() {
   // render the summary once, inline in the chat
   if (box.querySelector('.summary-card')) return;
   try {
-    const res = await fetch(`${API}/sessions/${sessionId}`);
+    const res = await apiFetch(`/sessions/${sessionId}`);
     const data = await res.json();
     const plan = data.plan || [];
     const doneNodes = plan.filter(n => n.status === 'done').map(n => n.title);
@@ -2394,7 +2395,7 @@ document.addEventListener('DOMContentLoaded', () => {
 stopBtn?.addEventListener('click', () => {
   if (!streamCtrl) return;
   streamCtrl.abort();
-  if (sessionId) fetch(`${API}/sessions/${sessionId}/stop`, { method: 'POST' }).catch(() => {});
+  if (sessionId) apiFetch(`/sessions/${sessionId}/stop`, { method: 'POST' }).catch(() => {});
 });
 input?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); } });
 input?.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 120) + 'px'; });
@@ -2402,7 +2403,7 @@ input?.addEventListener('input', () => { input.style.height = 'auto'; input.styl
 async function loadSession(id) {
   try {
     completionDismissed = false;
-    const res = await fetch(`${API}/sessions/${id}`);
+    const res = await apiFetch(`/sessions/${id}`);
     const data = await res.json();
     const sess = data.session || data;
     const session_title = sess.title || sess.goal || 'Untitled';
@@ -2540,7 +2541,7 @@ function render_answered_questions(questions) {
 
 async function loadSessionsList() {
   try {
-    const res = await fetch(`${API}/sessions`);
+    const res = await apiFetch(`/sessions`);
     const sessions = await res.json();
     const SIDEBAR_CAP = 10;
     const shown = sessions.slice(0, SIDEBAR_CAP);
@@ -2611,7 +2612,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
     }
     async function refresh_files_list(){
       try{
-        const r = await fetch(`${API}/files`);
+        const r = await apiFetch(`/files`);
         if(!r.ok) return;
         const data = await r.json();
         const list = Array.isArray(data)? data : (data.files||data);
@@ -2659,7 +2660,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
         return;
       }
       try{
-        const r = await fetch(`${API}/sessions/${encodeURIComponent(sessionId)}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({grounding_mode: mode})});
+        const r = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({grounding_mode: mode})});
         if(!r.ok) throw new Error(`Failed to switch mode: ${r.status}`);
         current_grounding = mode;
         const btn = document.getElementById('mode-btn');
@@ -2691,7 +2692,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
         return;
       }
       try{
-        const r = await fetch(`${API}/sessions/${encodeURIComponent(sessionId)}/files`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({file_ids: ids})});
+        const r = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/files`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({file_ids: ids})});
         if(!r.ok){
           const err = await r.json().catch(()=>({}));
           throw new Error(err.detail || `Linking failed: ${r.status}`);
@@ -2710,7 +2711,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
       try{
         setComposerStatus('uploading…');
         if(upload_status) upload_status.textContent='Uploading…';
-        const r = await fetch(`${API}/files`, {method:'POST', body: fd});
+        const r = await apiFetch(`/files`, {method:'POST', body: fd});
         if(!r.ok){
           const err = await r.json().catch(()=>({}));
           throw new Error(err.detail||`Upload failed: ${r.status}`);
@@ -2736,7 +2737,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
       const fd = new FormData();
       for(const f of pending_files) fd.append('files', f);
       try{
-        const r = await fetch(`${API}/files`, {method:'POST', body: fd});
+        const r = await apiFetch(`/files`, {method:'POST', body: fd});
         if(!r.ok){
           const err = await r.json().catch(()=>({}));
           throw new Error(err.detail||`Upload failed: ${r.status}`);
@@ -2768,7 +2769,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
     let library_cache = [];
     async function load_library() {
       try {
-        const r = await fetch(`${API}/files`);
+        const r = await apiFetch(`/files`);
         if (!r.ok) return [];
         const arr = await r.json();
         library_cache = Array.isArray(arr) ? arr : [];
@@ -2827,7 +2828,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
       if (attach_submit) attach_submit.disabled = true;
       if (attach_status) attach_status.textContent = 'Attaching…';
       try {
-        const r = await fetch(`${API}/sessions/${sessionId}/files`, {
+        const r = await apiFetch(`/sessions/${sessionId}/files`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ file_ids: [...cur, ...chosen] }),
