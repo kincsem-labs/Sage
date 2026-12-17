@@ -9,10 +9,10 @@ from app.db import get_conn, row_to_dict
 from app.services import review as review_service
 from app.services.sessions.rows import question_dict
 
-router = APIRouter()
+router = APIRouter(prefix="/api")
 
 
-@router.post("/api/sessions/{session_id}/mastery")
+@router.post("/sessions/{session_id}/mastery")
 async def mastery_panel(
     session_id: str,
     settings: Settings = Depends(get_app_settings),
@@ -21,7 +21,7 @@ async def mastery_panel(
     return review_service.mastery_panel(conn, session_id)
 
 
-@router.post("/api/sessions/{session_id}/review/status")
+@router.post("/sessions/{session_id}/review/status")
 async def review_status(
     session_id: str,
     settings: Settings = Depends(get_app_settings),
@@ -30,7 +30,7 @@ async def review_status(
     return review_service.review_status(conn, session_id)
 
 
-@router.post("/api/sessions/{session_id}/review/due")
+@router.post("/sessions/{session_id}/review/due")
 async def review_due(
     session_id: str,
     settings: Settings = Depends(get_app_settings),
@@ -53,7 +53,7 @@ async def review_due(
     return {"cards": out, "due_count": len(out)}
 
 
-@router.post("/api/sessions/{session_id}/review/{card_id}/grade")
+@router.post("/sessions/{session_id}/review/{card_id}/grade")
 async def grade_review(
     session_id: str,
     card_id: str,
