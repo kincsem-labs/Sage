@@ -4,13 +4,8 @@ description: "Sage, an adaptive AI tutoring assistant"
 ---
 # Sage
 
-> **This project is not complete.** Sage is under active development and has rough
-> edges. Things that are still being built or are known to be unfinished include:
-> the PDF source viewer (currently a collapsible side rail, still being polished),
-> in-text citation rendering, the automatic diagnostic probe that opens a session,
-> the plan-building and re-teaching flow, LaTeX rendering in every card, and the
-> final-quiz and grading loop. The UI changes often and the learning arc is still
-> being tuned. Expect breaking changes.
+> **This project is not complete.** Under active development: PDF viewer, citations,
+> probe, plan/re-teach, per-card LaTeX, final-quiz loop are rough. Breaking changes likely.
 
 Sage is an adaptive AI tutor. It ingests your study files, teaches you clearly, checks what stuck with a final quiz, and re-teaches the gaps. Run it yourself and use it for whatever you're studying.
 
