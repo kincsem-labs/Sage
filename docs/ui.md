@@ -14,7 +14,7 @@ flowchart TB
     subgraph A1["Chat"]
         C --> D["Reply streams as it generates;<br/>sources cited inline when web search is on"]
         D --> E{"Card or prose?"}
-        E -->|"question card"| F["Tap an option — typing never required.<br/>'I don't know' always counts as answering"]
+        E -->|"question card"| F["Tap an option, no typing needed.<br/>'I don't know' always counts as answering"]
         E -->|"follow-up"| G["Type freely; the tutor answers in context"]
         F --> H["Graded card locks: pick marks your choice,<br/>correct answer highlights"]
         G --> D

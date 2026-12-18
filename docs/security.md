@@ -3,7 +3,7 @@ title: Security
 ---
 # Security
 
-**Fail closed on auth.** Sage refuses to boot when `SAGE_PASSWORD` is empty or unset instead of serving the full API unauthenticated. One opt-out exists for unreachable dev machines: `SAGE_ALLOW_NO_AUTH=true` boots with no gate and logs a loud warning — never on a host others can reach. With a password set, every page and endpoint sits behind login:
+**Fail closed on auth.** Sage refuses to boot when `SAGE_PASSWORD` is empty or unset instead of serving the full API unauthenticated. One opt-out exists for unreachable dev machines: `SAGE_ALLOW_NO_AUTH=true` boots with no gate and logs a loud warning; never use it on a host others can reach. With a password set, every page and endpoint sits behind login:
 
 ```mermaid
 flowchart LR

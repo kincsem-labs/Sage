@@ -51,7 +51,7 @@ Per topic, per session, confidence is a Laplace-smoothed hit rate:
 
 $$c=\frac{\text{correct}+1}{\text{observed}+2}$$
 
-`observed` also absorbs implicit evidence — every event below adds one hidden observation:
+`observed` also absorbs implicit evidence: every event below adds one hidden observation.
 
 | Event | Extra observed | Bookkeeping |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ $$c=\frac{\text{correct}+1}{\text{observed}+2}$$
 Every graded question registers or reschedules an FSRS card scoped to the session:
 
 - Outcome → rating: `correct` → **Good** (schedule out); `incorrect` / *don't know* → **Again** (back soon). Each answer bumps `reps`; misses also bump `lapses`.
-- First-time slow-correct cards get scaled-down initial stability: $S_0 \leftarrow \max(0.6\,S_0,\; 1\ \text{day})$ — they return sooner.
+- First-time slow-correct cards get scaled-down initial stability: $S_0 \leftarrow \max(0.6\,S_0,\; 1\ \text{day})$, so they return sooner.
 - A card is due when $\text{due} \le \text{now} + 2\ \text{min}$ (grace covers short Again intervals and clock skew).
 - A topic is flagged **fading** when any card is due, its best retrievability $R < 0.6$, or it hasn't been assessed in 14 days with no live cards. Sage opens a review session (`start_review`) when cards are due; you can ask for one any time.
 

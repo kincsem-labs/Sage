@@ -20,7 +20,7 @@ Any OpenAI-compatible endpoint works; `.env.example` defaults target a local Oll
 | Ollama cloud | `https://ollama.com/v1` |
 | Any other | your base URL |
 
-Persistence is one bind mount: `./data:/data` holds SQLite, uploads, and watch state. LAN access = open `PORT` in the firewall; remote = Tailscale to the host IP. Set `SAGE_PASSWORD` before exposing anything — see [[security|Security]]. Full variable list: [[environment|Environment variables]].
+Persistence is one bind mount: `./data:/data` holds SQLite, uploads, and watch state. LAN access = open `PORT` in the firewall; remote = Tailscale to the host IP. Set `SAGE_PASSWORD` before exposing anything (see [[security|Security]]). Full variable list: [[environment|Environment variables]].
 
 ## See also
 - [[index|Sage]]
