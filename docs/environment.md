@@ -18,7 +18,7 @@ Set in `.env` (copy `.env.example`). Empty keys, placeholders, and a blank `MODE
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `SAGE_PASSWORD` | *(none)* | Login-gate password; boot fails closed without it (see [[security\|Security]]) |
+| `SAGE_PASSWORD` | *(none)* | Login-gate password; boot fails closed without one |
 | `SAGE_ALLOW_NO_AUTH` | `false` | Dev-only opt-out of the gate; logs a loud warning. Never on a reachable host |
 | `HOST` / `PORT` | `0.0.0.0` / `8000` | Bind address; compose maps `${PORT:-8000}` |
 | `DATA_DIR` | `~/.local/share/sage` | SQLite DB + uploads; container forces `/data` |
