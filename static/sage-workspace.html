@@ -55,6 +55,12 @@
    text changes cross-fade instead of popping (R1). */
 .tool-status-line.stalled,.thinking-status.stalled{color:var(--gold)}
 .tool-status-line,.thinking-status{transition:color var(--dur) var(--ease)}
+/* Purple in-progress status text breathes gently while a tool/generation runs
+   (no jitter, no typewriter). Gold stall states mute the pulse so the gold
+   chrome reads unambiguously. Reduced-motion: static text. */
+@keyframes statusBreathe{0%,100%{opacity:.62}50%{opacity:1}}
+.tool-status-line,.thinking-status:not(:empty){animation:statusBreathe 2.6s ease-in-out infinite}
+.tool-status-line.stalled,.thinking-status.stalled{animation:none}
 .status-fade{animation:statusFade 220ms var(--ease)}
 @keyframes statusFade{from{opacity:0}to{opacity:1}}
 .stall-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--gold);margin-right:7px;vertical-align:1px;animation:stall-breathe 2.4s var(--ease) infinite}
@@ -67,7 +73,15 @@
   .stall-dot{animation:none;opacity:1}
   .status-fade{animation:none}
   #stop-btn.prominent{animation:none}
+  .tool-status-line,.thinking-status:not(:empty){animation:none}
 }
+/* Horizontal purple scrolling loading bar shown while Sage generates/thinks
+   (rules restored verbatim from cdefda3; #94 deleted them and the bar went
+   invisible). Reduced-motion: static bar, no sweep. */
+.typing-indicator{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) 0}
+.typing-indicator__bar{width:80px;height:4px;border-radius:2px;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:200% 100%;animation:gradientSweep 1.2s ease infinite}
+@keyframes gradientSweep{0%{background-position:200% 0}100%{background-position:-200% 0}}
+@media (prefers-reduced-motion: reduce){.typing-indicator__bar{animation:none}}
 /* queued mid-stream send indicator above the composer */
 .queued-send{font-family:var(--font-mono);font-size:11px;letter-spacing:.04em;color:var(--gold);padding:var(--space-2) var(--space-4) 0}
 
