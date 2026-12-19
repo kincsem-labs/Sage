@@ -31,6 +31,11 @@ class OllamaClientConfig:
     image_processing_enabled: bool = True
     debug_raw: bool = False
     max_retries: int = 3
+    # Dedicated attempt budget for the transient empty-completion class
+    # (M3). 0 = unset: empties follow ``max_retries`` (historical shared-
+    # budget semantics, preserved for every direct-construction caller).
+    # Set > 0 (from settings, default 6) widens ONLY the empty class.
+    empty_response_max_retries: int = 0
     request_timeout: float = 120.0
     status_cache_seconds: float = 10.0
 
@@ -61,6 +66,9 @@ class OllamaClientConfig:
             image_processing_enabled=True,
             debug_raw=False,
             max_retries=3,
+            empty_response_max_retries=max(
+                int(getattr(settings, "empty_response_max_retries", 0) or 0), 0
+            ),
             request_timeout=120.0,
             status_cache_seconds=10.0,
         )

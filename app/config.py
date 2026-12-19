@@ -66,6 +66,22 @@ class Settings(BaseSettings):
         ),
     )
 
+    empty_response_max_retries: int = Field(
+        default=6,
+        ge=0,
+        validation_alias="SAGE_EMPTY_RESPONSE_MAX_RETRIES",
+        description=(
+            "Dedicated attempt budget for TRANSIENT empty completions: a "
+            "provider stream that finishes with zero content/thinking/tool "
+            "calls (limit-suite run 21 measured this class as recurring "
+            "external flakiness -- run 20 clean on the identical tree). A "
+            "legitimate grading turn must not die on one flake, so this "
+            "budget sits ABOVE the transport default (3) and paces with the "
+            "existing exponential backoff. 0 = follow max_retries (legacy "
+            "shared-budget semantics)."
+        ),
+    )
+
     stream_idle_timeout: float = Field(
         default=120.0,
         ge=0,

@@ -223,13 +223,22 @@ def test_turn_budget_stops_tool_loop_with_visible_terminal_error(
 ):
     # Budget tripped mid-loop: the turn must STOP iterating (exactly ONE
     # model stream) and end through the existing ProviderError terminal
-    # path -> a visible SSE error event. Pre-fix there is no budget at
-    # all: the loop grinds on and the turn ends 'done'.
+    # path -> a visible SSE error event. Pre-F7-amendment there is no
+    # budget at all: the loop grinds on and the turn ends 'done'.
+    #
+    # Liveness-era semantics (M1 commission): the F7 gate now measures
+    # PROVIDER SILENCE, not elapsed work -- an actively-emitting provider
+    # is never killed ('took too long' false-timeouts were the prod bug).
+    # The flat budget remains authoritative as the anti-grind backstop
+    # ONLY where the app-side idle watchdog is disabled, which is the
+    # regime this pin exercises. Active-turn liveness is pinned in
+    # tests/test_turn_budget_liveness.py.
     _scripted_web_search(monkeypatch)
+    blind = settings.model_copy(update={"stream_idle_timeout": 0.0})
     monkeypatch.setattr(
         turn_module, "_TURN_WALL_CLOCK_BUDGET_SECONDS", -1.0, raising=False
     )
-    service = SessionService(conn, settings)
+    service = SessionService(conn, blind)
     session = service.create(
         goal="learn recursion", file_ids=[], grounding_mode="grounded"
     )

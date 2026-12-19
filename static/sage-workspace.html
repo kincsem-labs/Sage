@@ -55,6 +55,12 @@
    text changes cross-fade instead of popping (R1). */
 .tool-status-line.stalled,.thinking-status.stalled{color:var(--gold)}
 .tool-status-line,.thinking-status{transition:color var(--dur) var(--ease)}
+/* Purple in-progress status text breathes gently while a tool/generation runs
+   (no jitter, no typewriter). Gold stall states mute the pulse so the gold
+   chrome reads unambiguously. Reduced-motion: static text. */
+@keyframes statusBreathe{0%,100%{opacity:.62}50%{opacity:1}}
+.tool-status-line,.thinking-status:not(:empty){animation:statusBreathe 2.6s ease-in-out infinite}
+.tool-status-line.stalled,.thinking-status.stalled{animation:none}
 .status-fade{animation:statusFade 220ms var(--ease)}
 @keyframes statusFade{from{opacity:0}to{opacity:1}}
 .stall-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--gold);margin-right:7px;vertical-align:1px;animation:stall-breathe 2.4s var(--ease) infinite}
@@ -67,7 +73,15 @@
   .stall-dot{animation:none;opacity:1}
   .status-fade{animation:none}
   #stop-btn.prominent{animation:none}
+  .tool-status-line,.thinking-status:not(:empty){animation:none}
 }
+/* Horizontal purple scrolling loading bar shown while Sage generates/thinks
+   (rules restored verbatim from cdefda3; #94 deleted them and the bar went
+   invisible). Reduced-motion: static bar, no sweep. */
+.typing-indicator{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) 0}
+.typing-indicator__bar{width:80px;height:4px;border-radius:2px;background:linear-gradient(90deg,transparent,var(--accent),transparent);background-size:200% 100%;animation:gradientSweep 1.2s ease infinite}
+@keyframes gradientSweep{0%{background-position:200% 0}100%{background-position:-200% 0}}
+@media (prefers-reduced-motion: reduce){.typing-indicator__bar{animation:none}}
 /* queued mid-stream send indicator above the composer */
 .queued-send{font-family:var(--font-mono);font-size:11px;letter-spacing:.04em;color:var(--gold);padding:var(--space-2) var(--space-4) 0}
 
@@ -460,10 +474,10 @@
            primarily chat text (readable without scrolling). Narrow/mobile
            keeps the stacked overlay fallback already handled by CSS. -->
       <div class="diagram-panel__body" id="artifactRail" role="tabpanel" aria-labelledby="rail-tab-artifacts">
-        <div class="diagram-panel__empty" id="artifacts-empty">No artifacts yet — figures, quizzes and checklists Sage generates land here.</div>
+        <div class="diagram-panel__empty" id="artifacts-empty">No artifacts yet.</div>
       </div>
       <div class="file-viewer" id="fileViewer" role="tabpanel" aria-labelledby="rail-tab-files" hidden>
-        <div class="file-viewer__empty">No files in this session. Upload a file and Sage will teach from it here.</div>
+        <div class="file-viewer__empty">No files in this session.</div>
       </div>
     </aside>
   </div>
@@ -518,7 +532,7 @@
 const API = '/api';
 const ARTIFACT_KIND = { DIAGRAM: 'mermaid', QUIZ: 'quiz', TODO: 'todo', FIGURE: 'figure' };
 const ARTIFACT_LOCAL_PREFIX = 'sage_artifact_';
-const TOOL_STATUS = { web_search: 'searching the web…', generate_mermaid: 'generating mermaid…', generate_study_plan: 'generating study plan…', generate_figure: 'drawing figure…', record_step_actions: 'recording next steps…' };
+const TOOL_STATUS = { web_search: 'searching the web…', generate_mermaid: 'generating mermaid…', generate_study_plan: 'generating study plan…', generate_figure: 'drawing figure…', record_step_actions: 'recording next steps…', run_probe: 'checking what you know…', run_final_quiz: 'writing final quiz…', check: 'quick check…', generate_check: 'quick check…' };
 let sessionId = new URLSearchParams(window.location.search).get('session');
 let sessionGoal = '';
 let currentSessionFiles = [];
@@ -527,18 +541,23 @@ let streamCtrl = null;
 let queued_sends = [];
 let inflight_text = '';
 let sse_last_event_at = 0;
+/* D5: one terminal error notice per turn. Bumped at every sendMessage so a
+   live error surface from THIS turn can be found (and replaced) by any later
+   failure path in the same turn; older turns' notices stay as history. */
+let current_turn_epoch = 0;
 let stall_timer = null;
 let stall_announced = false;
 let stall_prev_status = '';
 const STALL_ANNOUNCE_S = 90;          // announce threshold, unchanged per contract R4
-/* Thinking subtext strip state (per turn; view layer only, never persisted) */
-const THINK_SILENCE_EXPAND_MS = 20000;  // auto-expand after this much thinking silence
-const THINK_LEN_EXPAND = 400;           // …or once this much reasoning has accumulated
+/* Thinking subtext strip state (per turn; view layer only, never persisted).
+   D8 lifecycle contract: expand IMMEDIATELY on the first thinking frame,
+   release whole sentences/lines one per beat while frames arrive, stay
+   EXPANDED for the whole turn, collapse ONLY at turn completion. */
+const THINK_BEAT_MS = 320;              // ~1 sentence release cadence
+const THINK_MAX_SENTENCE = 240;         // no-boundary run longer than this force-cuts at a space
 const THINK_TAIL_CHARS = 600;           // visible window: last N sanitized chars
 const THINK_RAW_CAP = 4000;             // bound memory on very long reasoning streams
-let think_strip = null;                 // { root, body, toggle, raw, expanded, user_set, last_release_at }
-let think_last_at = 0;
-let think_timer = null;
+let think_strip = null;                 // { root, body, toggle, raw, expanded, user_set }
 let think_pending = '';                 // unreleased buffered reasoning deltas
 let think_flush_timer = null;           // sentence-release pump
 let artifacts = [];
@@ -916,6 +935,21 @@ function addTypingIndicator() {
   return d;
 }
 function removeTypingIndicator() { const el = document.getElementById('typing-indicator'); if (el) el.remove(); }
+/* D5: ONE terminal error notice per turn. Every error surface (SSE error
+   frame, watchdog, network failure) routes through here; a previous notice
+   from the SAME turn is replaced, notices from older turns stay as history.
+   Tagged so the finalize block can tell "already surfaced" from "silent". */
+let turn_epoch = 0;
+function surfaceTurnError(message, epoch) {
+  box.querySelectorAll(`.msg--turn-error[data-turn-epoch="${epoch}"]`).forEach(el => el.remove());
+  const d = document.createElement('div');
+  d.className = 'msg msg--assistant msg--turn-error';
+  d.dataset.turnEpoch = String(epoch);
+  d.innerHTML = `<div class="msg__role">Sage</div><div class="msg__bubble"><span style="color:var(--love)">${esc(message)}</span></div>`;
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+  return d;
+}
 
 function addStreamingMessage() {
   // Never allow two streaming bubbles: drop a stale one so ids stay unique and
@@ -954,7 +988,7 @@ function renderFileTab() {
   fileViewerEl.innerHTML = '';
   const files = (currentSessionFiles || []).filter(f => f && f.id);
   if (!files.length) {
-    fileViewerEl.innerHTML = '<div class="file-viewer__empty">No files in this session. Upload a file and Sage will teach from it here.</div>';
+    fileViewerEl.innerHTML = '<div class="file-viewer__empty">No files in this session.</div>';
     return;
   }
   files.forEach(f => {
@@ -1322,16 +1356,22 @@ function paintFigureInto(entry, html) {
   entry.painted = true;
 }
 
-/* ---- R3: live figure registry ----------------------------------------
-   One reserved box per figure TITLE within a turn. tool_result mounts the
-   skeleton IMMEDIATELY (space reserved, shimmer = honest "drawing…"), the
-   flush at turn end paints the real content into the SAME box. A repeated
-   fragment with an identical title repaints in place instead of stacking a
-   duplicate card — the layout never resize-jumps.
-
-   R7: figure cards mount in the RIGHT rail (same home as every other
-   artifact) so the left pane stays primarily chat text. */
+/* ---- R3/D3/D9: early generation skeletons in the artifacts rail ---------
+   The rail shows something CHANGING during any long generation, not just at
+   completion. Two mount points, both driven by frames the server already
+   emits (no new wire shapes):
+   - figure: tool_call/progress frame name generate_figure mounts a shimmering
+     figure shell immediately; the tool_result artifact adopts that same box
+     and the turn-end flush paints into it (no layout jump).
+   - quiz: tool_call/progress frame for run_probe / run_final_quiz / check /
+     generate_check mounts one or more shimmering quiz-card placeholders; when
+     the questions land they swap in place of the placeholders.
+   Figure boxes stay keyed by TITLE within a turn (identical titles repaint in
+   place instead of stacking duplicates). Cards mount in the RIGHT rail (R7)
+   so the left pane stays primarily chat text. */
 let liveFigureEntries = [];
+const QUESTION_GEN_TOOLS = ['run_probe', 'run_final_quiz', 'check', 'generate_check'];
+let liveGenSlots = [];                    // unfilled quiz skeleton slots this turn
 function figureKey(title) { return String(title || 'Figure').trim().toLowerCase(); }
 function ensureLiveFigureEntry(key, number, outputId) {
   let entry = liveFigureEntries.find(e => e.key === key);
@@ -1343,10 +1383,176 @@ function ensureLiveFigureEntry(key, number, outputId) {
   diagramBody.appendChild(wrap);          // right rail, not the chat column
   entry = { key, wrap, card, figbox: card._figbox, painted: false };
   liveFigureEntries.push(entry);
+  refreshRailEmpty();
   openArtifactsRail();
   return entry;
 }
-function resetLiveFigureRegistry() { liveFigureEntries = []; }
+function resetLiveFigureRegistry() { liveFigureEntries = []; liveGenSlots = []; }
+function quizKindFor(tool) {
+  if (tool === 'run_final_quiz') return 'final';
+  if (tool === 'check' || tool === 'generate_check') return 'check';
+  return 'probe';
+}
+/* Earliest hook for BOTH skeleton kinds: fires on the tool_call frame and on
+   every progress frame carrying the tool name (first wins; idempotent per
+   kind, so the 12s progress ticks never stack duplicates). */
+function noteGenerationTool(name) {
+  const tool = String(name || '');
+  if (!tool) return;
+  if (tool === 'generate_figure') {
+    if (!liveFigureEntries.some(e => e.key === '__pending_figure__')) {
+      ensureLiveFigureEntry('__pending_figure__', ++artifactCounter, `tr-fig-pending-${artifactCounter}`);
+    }
+    return;
+  }
+  if (QUESTION_GEN_TOOLS.includes(tool)) {
+    const kind = quizKindFor(tool);
+    if (!liveGenSlots.some(s => !s.filled && s.kind_label === kind)) ensureQuizSkeleton(kind);
+  }
+}
+/* Adopt the earliest pending figure shell for the real titled figure (the
+   tool_call-time placeholder carries a synthetic key; retagging it keeps the
+   shimmer -> paint swap inside ONE box). */
+function adoptPendingFigureEntry(realKey) {
+  const slot = liveFigureEntries.find(e => e.key === '__pending_figure__');
+  if (!slot) return null;
+  const existing = liveFigureEntries.find(e => e.key === realKey && e !== slot);
+  if (existing) { removeGenSlotWrap(slot); return existing; }
+  slot.key = realKey;
+  const heading = slot.card.querySelector('.artifact-card__title');
+  if (heading) heading.textContent = realKey.charAt(0).toUpperCase() + realKey.slice(1);
+  slot.card.dataset.outputId = `tr-fig-live-${artifactCounter}`;
+  return slot;
+}
+function removeGenSlotWrap(slot) {
+  liveFigureEntries = liveFigureEntries.filter(e => e !== slot);
+  liveGenSlots = liveGenSlots.filter(s => s !== slot);
+  if (slot.wrap.parentNode) slot.wrap.remove();
+  refreshRailEmpty();
+}
+function quizBadgeText(kind_label) {
+  return kind_label === 'final' ? 'final quiz' : kind_label === 'check' ? 'check' : 'probe';
+}
+/* Mount ONE shimmering quiz-placeholder card into the rail. Reuses the
+   figure-box skeleton primitive (shimmer bars + honest badge) so the motion
+   language matches figures exactly. */
+function buildQuizSkeletonCard(number, kind_label) {
+  const card = document.createElement('article');
+  card.className = 'artifact-card';
+  card.dataset.kind = 'quiz-skeleton';
+  card.setAttribute('aria-label', 'Questions generating');
+  const marker = document.createElement('span');
+  marker.className = 'artifact-card__marker';
+  marker.textContent = formatMarker(number);
+  const heading = document.createElement('h3');
+  heading.className = 'artifact-card__title';
+  heading.textContent = 'Questions';
+  const badge = document.createElement('span');
+  badge.className = 'artifact-card__badge';
+  badge.textContent = `${quizBadgeText(kind_label)}…`;
+  const header = document.createElement('header');
+  header.className = 'artifact-card__header';
+  header.appendChild(marker);
+  header.appendChild(heading);
+  header.appendChild(badge);
+  const content = document.createElement('div');
+  content.className = 'artifact-card__content';
+  const box = document.createElement('div');
+  box.className = 'artifact-figure-box';
+  box.style.minHeight = '140px';
+  const skel = document.createElement('div');
+  skel.className = 'fig-skeleton';
+  skel.setAttribute('aria-hidden', 'true');
+  skel.innerHTML = '<div class="fig-skeleton__bar"></div><div class="fig-skeleton__bar fig-skeleton__bar--mid"></div><div class="fig-skeleton__bar fig-skeleton__bar--short"></div>';
+  box.appendChild(skel);
+  content.appendChild(box);
+  card.appendChild(header);
+  card.appendChild(content);
+  return card;
+}
+function ensureQuizSkeleton(kind_label) {
+  const number = ++artifactCounter;
+  const wrap = document.createElement('div');
+  wrap.className = 'probe-wrap figure-wrap';
+  const card = buildQuizSkeletonCard(number, kind_label || 'probe');
+  wrap.appendChild(card);
+  diagramBody.appendChild(wrap);
+  const slot = { kind: 'quiz', kind_label: kind_label || 'probe', wrap, card, filled: false };
+  liveGenSlots.push(slot);
+  refreshRailEmpty();
+  openArtifactsRail();
+  return slot;
+}
+/* Rail copies of question batches carry ONLY stems + options: never
+   correct_index / explanation (D7-class guard - the graded outcome belongs to
+   the interactive chat card and to grading, not to a resting rail entry a
+   learner could peek at before answering). */
+function railSafeQuestions(items) {
+  return (Array.isArray(items) ? items : [])
+    .filter(q => q && q.question && Array.isArray(q.options) && q.options.length >= 2)
+    .map(q => ({ question: String(q.question), options: q.options.map(o => String(o)) }));
+}
+/* Fill the earliest unfilled quiz skeleton in place when its questions land
+   (prefers a slot whose kind matches). Returns true when a skeleton absorbed
+   the batch (chat keeps its interactive copy independently). */
+function fillQuizSkeleton(questions, kind_label) {
+  if (!Array.isArray(questions) || !questions.length) return false;
+  const slot = liveGenSlots.find(s => !s.filled && s.kind_label === kind_label)
+    || liveGenSlots.find(s => !s.filled);
+  if (!slot) return false;
+  slot.filled = true;
+  const wellFormed = railSafeQuestions(questions);
+  if (!wellFormed.length) return false;   // nothing renderable; skeleton stays for a later batch or clears at turn end
+  const number = ++artifactCounter;
+  const envelope = { content: { title: quizBadgeText(kind_label || slot.kind_label), questions: wellFormed } };
+  const card = buildQuizCard(envelope, { id: `tr-quiz-fill-${number}`, kind: ARTIFACT_KIND.QUIZ, number });
+  card.dataset.qkey = questionRailKey(questions);
+  artifacts.push({ id: `tr-quiz-fill-${number}`, kind: ARTIFACT_KIND.QUIZ, number, element: card });
+  slot.wrap.replaceChild(card, slot.card);
+  show_card(card);
+  updateArtifactsCount();
+  openArtifactsRail();
+  liveGenSlots = liveGenSlots.filter(s => s !== slot);
+  return true;
+}
+/* Turn end: any skeleton still shimmering was never fed (tool errored or the
+   frame stream missed it) - drop it so no eternal placeholder survives. */
+function clearUnfilledGenSlots() {
+  liveGenSlots.slice().forEach(slot => {
+    if (!slot.filled) removeGenSlotWrap(slot);
+  });
+}
+/* D4: probe/check/final-quiz batches get a persisted-looking artifact entry in
+   the RIGHT rail (same card home as figures), while chat keeps the
+   interactive one-at-a-time cards. Keyed by question ids so a reload or a
+   repeated frame never stacks duplicates. Server-side durability for these
+   questions rides quiz_questions (GET /sessions/{id}.quiz, re-rendered by
+   loadSession); generated_outputs never carries probe rows - noted for the
+   manager, no new wire shape invented here. */
+function questionRailKey(items) {
+  return (Array.isArray(items) ? items : [])
+    .map(q => String((q && (q.question_id || q.id)) || (q && q.question) || ''))
+    .join('|');
+}
+function mountQuestionRailMirror(items, kind_label) {
+  if (!Array.isArray(items) || !items.length) return null;
+  const safe = railSafeQuestions(items);
+  if (!safe.length) return null;
+  const qkey = questionRailKey(items);
+  const existing = diagramBody.querySelectorAll('.artifact-card[data-kind="quiz"][data-qkey]');
+  for (const el of existing) { if (el.dataset.qkey === qkey) return null; }
+  const number = ++artifactCounter;
+  const envelope = { content: { title: quizBadgeText(kind_label), questions: safe } };
+  const card = buildQuizCard(envelope, { id: `tr-quiz-mirror-${number}`, kind: ARTIFACT_KIND.QUIZ, number });
+  card.dataset.qkey = qkey;
+  card.setAttribute('aria-label', `${quizBadgeText(kind_label)} questions`);
+  artifacts.push({ id: `tr-quiz-mirror-${number}`, kind: ARTIFACT_KIND.QUIZ, number, element: card });
+  diagramBody.appendChild(card);
+  show_card(card);
+  updateArtifactsCount();
+  openArtifactsRail();
+  return card;
+}
 
 function buildTodoCard(envelope, artifact) {
   const card = document.createElement('article');
@@ -1769,7 +1975,7 @@ function renderStallStatus(silent) {
     const txt = document.createElement('span');
     txt.className = 'stall-txt';
     el.appendChild(txt);
-    el.appendChild(document.createTextNode(' \u2014 stop anytime'));
+    el.appendChild(document.createTextNode(' \u00b7 stop anytime'));
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'stall-stop';
@@ -1829,17 +2035,20 @@ function stopStallWatch() {
    strip so a long-thinking turn shows progress instead of a frozen-looking
    pill. Pure view layer: nothing is persisted and no other wire handling
    changes. Reasoning text is untrusted: it is rendered via textContent ONLY
-   (never innerHTML — XSS gate), raw JSON/tool-internals are stripped, and
+   (never innerHTML, XSS gate), raw JSON/tool-internals are stripped, and
    the visible window is tail-capped.
-   Collapsed by default; auto-expands on ~20s of thinking silence or >400
-   accumulated chars; collapses again when the answer starts streaming.
-   Sentence buffering (2026-12): reasoning tokens arrive raggedly; flushing
-   every frame jitters the strip. Deltas are buffered and released whole
-   sentences/lines at a bounded pace (THINK_RELEASE_CPS), remainder flushed
-   on done/turn-end. Sanitization is unchanged. */
-const THINK_RELEASE_CPS = 60;          // max release rate, chars/sec
-const THINK_FLUSH_MS = 80;             // release timer tick
-const THINK_FORCE_CUT = 240;           // no-boundary run longer than this cuts at last space
+   D8 LIFECYCLE CONTRACT:
+   - expands IMMEDIATELY on the first thinking frame (unless the learner
+     manually toggled it this turn);
+   - body releases ONE whole sentence/line per THINK_BEAT_MS beat: reasoning
+     tokens arrive raggedly, so deltas buffer and flush at sentence
+     boundaries (never a whole-chunk dump, never raw per-frame jitter); a
+     boundary-less run force-cuts at the last space past THINK_MAX_SENTENCE;
+   - stays EXPANDED for the entire turn (answer streaming included);
+   - collapses ONLY at turn completion (the strip node then leaves with the
+     turn wrapper); nothing persists, so a reload/replayed turn renders the
+     final message state with no strip and no re-animation.
+   Sanitization is unchanged. */
 function think_sanitize(raw) {
   let t = String(raw == null ? '' : raw);
   t = t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');                       // control chars
@@ -1892,7 +2101,7 @@ function think_set_expanded(on) {
 function think_auto_expand() {
   if (!think_strip || think_strip.user_set || think_strip.expanded) return;
   think_set_expanded(true);
-  think_strip.root.classList.add('auto');    // gold tint marks auto-expansion
+  think_strip.root.classList.add('auto');    // gold tint marks system-opened panel
 }
 function think_ensure() {
   if (think_strip) return think_strip;
@@ -1905,10 +2114,9 @@ function think_note(delta) {
   if (!piece) return;
   const s = think_ensure();
   if (!s.root.isConnected) think_mount();    // typing indicator was recycled mid-turn
-  think_pending += piece;                   // buffer raw deltas; released per-sentence below
-  think_last_at = Date.now();               // silence clock tracks INBOUND frames, not releases
-  if (!think_flush_timer) think_flush_timer = setInterval(() => think_release(false), THINK_FLUSH_MS);
-  if (!think_timer) think_timer = setInterval(think_tick, 2000);
+  if (!s.expanded) think_auto_expand();     // D8: expanded on the FIRST reasoning frame
+  think_pending += piece;                   // buffer raw deltas; one sentence per beat below
+  if (!think_flush_timer) think_flush_timer = setInterval(() => think_release(false), THINK_BEAT_MS);
 }
 /* First line/sentence boundary in str: exclusive end index of the FIRST
    boundary at or before max, or -1. Boundaries: a newline, or sentence-
@@ -1927,67 +2135,63 @@ function think_find_cut(str, max) {
   }
   return -1;
 }
-/* Release whole sentences/lines from the buffer at a bounded pace. The
-   release clock advances ONLY when something actually releases, so waiting
-   for a sentence boundary does not burn budget. An unfinished sentence is
-   held until one completes; a pathological run without any boundary
-   force-cuts at the last space past THINK_FORCE_CUT chars. Turn end calls
-   think_release(true) to flush the remainder. */
+/* Release whole sentences/lines from the buffer, ONE per pump beat: each
+   interval tick hands over at most a single sentence/line so a multi-sentence
+   burst visibly grows one sentence at a time instead of dumping the chunk.
+   An unfinished sentence stays held until one completes; a run with no
+   boundary at all force-cuts at the last space past THINK_MAX_SENTENCE chars.
+   think_release(true) flushes the remainder and stops the pump. */
 function think_release(final) {
   if (!think_strip) return;
   const s = think_strip;
-  if (!think_pending) return;
-  const now = Date.now();
-  if (!s.last_release_at) { s.last_release_at = now; return; }
-  let limit = Infinity;
-  if (!final) {
-    limit = Math.round(((now - s.last_release_at) / 1000) * THINK_RELEASE_CPS);
-    if (limit < 8) return;                  // below readable granularity this tick
+  if (!think_pending) { if (final) think_stop_flush(); return; }
+  let cut;
+  if (final) {
+    cut = think_pending.length;
+  } else {
+    cut = think_find_cut(think_pending, Infinity);
+    if (cut < 0 && think_pending.length >= THINK_MAX_SENTENCE) {
+      const sp = think_pending.lastIndexOf(' ');
+      cut = sp > 0 ? sp + 1 : -1;
+    }
   }
-  let cut = final ? think_pending.length : think_find_cut(think_pending, limit);
-  if (cut < 0 && !final && think_pending.length >= THINK_FORCE_CUT) {
-    const sp = think_pending.lastIndexOf(' ', limit);
-    cut = sp > 0 ? sp + 1 : -1;
-  }
-  if (cut <= 0) return;                     // no releasable boundary yet; clock holds
-  s.last_release_at = now;
+  if (cut <= 0) return;                     // no releasable boundary yet
   const chunk = think_pending.slice(0, cut);
   think_pending = think_pending.slice(cut);
   s.raw = (s.raw || '') + chunk;
   if (s.raw.length > THINK_RAW_CAP) s.raw = s.raw.slice(-THINK_RAW_CAP);
   s.body.textContent = think_sanitize(s.raw);   // textContent only: no HTML injection
   try { s.body.scrollTop = s.body.scrollHeight; } catch (e) {}
-  if (s.raw.length >= THINK_LEN_EXPAND) think_auto_expand();
   if (final) { think_stop_flush(); think_pending = ''; }
 }
-function think_tick() {
-  if (!think_strip) { think_stop_timer(); return; }
-  if (Date.now() - think_last_at >= THINK_SILENCE_EXPAND_MS) think_auto_expand();
-}
-function think_stop_timer() { if (think_timer) { clearInterval(think_timer); think_timer = null; } }
 function think_stop_flush() { if (think_flush_timer) { clearInterval(think_flush_timer); think_flush_timer = null; } }
-/* Answer streaming began: flush any held reasoning tail, park the strip above
-   the bubble (it died with the typing indicator if it lived there), and
-   collapse it again. */
+/* Answer streaming began: flush any held reasoning tail (nothing stays
+   buffered past the thought phase), park the strip above the bubble (it died
+   with the typing indicator if it lived there), and STAY EXPANDED. D8: the
+   strip remains open through answer streaming; only turn completion closes
+   it. A manual toggle by the learner still wins at any point. */
 function think_answer_started() {
-  think_stop_timer();
-  if (think_pending) think_release(true); else think_stop_flush();
+  think_release(true);                      // flush tail; stops the pump
   if (!think_strip) return;
   const sm = document.getElementById('streaming-msg');
   const b = sm && sm.querySelector('#streaming-bubble');
   if (sm && b && think_strip.root.parentNode !== sm) sm.insertBefore(think_strip.root, b);
+}
+/* Turn completion: the strip's one and only collapse point. Flush anything
+   still buffered, then close the panel. Nothing about the strip persists, so
+   a reload or a replayed turn renders the final message state with no strip
+   and no re-animation. */
+function think_turn_complete() {
+  think_release(true);
+  if (!think_strip) return;
   think_set_expanded(false);
-  think_strip.root.classList.remove('auto');
 }
 function think_turn_end() {
-  // Turn boundary: stop both pumps, drop any unreleased tail (a fresh turn
-  // rebuilds the strip from scratch), reset buffer state.
-  think_stop_timer();
+  // Fresh-turn boundary: stop the pump, drop any unreleased tail (a fresh
+  // turn rebuilds the strip from scratch), reset buffer state.
   think_stop_flush();
-  if (think_pending && think_strip) think_release(true);
   think_pending = '';
   think_strip = null;
-  think_last_at = 0;
 }
 
 function label_for_chunk(chunk_id, chunks) {
@@ -2148,7 +2352,7 @@ function openAskMode() {
   body.className = 'artifact-card__content';
   const prompt = document.createElement('div');
   prompt.className = 'artifact-card__quiz-qtext typed';
-  prompt.textContent = 'Write TWO questions over what you just learned. Sage will answer each and grade whether it hits the key facts.';
+  prompt.textContent = 'Write two questions over this lesson.';
   const q1 = document.createElement('textarea');
   q1.className = 'ask-card__input'; q1.placeholder = 'Question 1';
   const q2 = document.createElement('textarea');
@@ -2513,6 +2717,7 @@ async function sendMessage() {
   pendingFigures = [];         // fresh figure queue per turn
   resetLiveFigureRegistry();   // fresh skeleton boxes per turn (in-turn titles still dedupe/repaint)
   think_turn_end();            // fresh thinking-strip state per turn
+  current_turn_epoch += 1;     // D5: tag this turn's error surfaces
   live_title_seen = false;     // fresh title-frame tracking per turn
   streaming = true;
   sendBtn.style.display = 'none';
@@ -2631,19 +2836,29 @@ async function sendMessage() {
           // Reasoning feeds the collapsible subtext strip (collapsed by default,
           // auto-expands on long silence/length, textContent-only rendering).
           think_note(ev.thinking);
+        } else if (ev.type === 'progress') {
+          // Liveness frames (every ~12s inside a running tool): clear stall
+          // chrome AND give generation tools their earliest rail skeleton —
+          // for long generate_figure runs this can land minutes before the
+          // tool_result artifact does.
+          noteGenerationTool(ev.name);
         } else if (ev.type === 'tool_call') {
           setTurnStatus(tool_status_text(ev));
+          noteGenerationTool(ev.name);
         } else if (ev.type === 'tool_result') {
           setTurnStatus('');
           if (ev.grade) applyLiveGrade(ev.grade);
           if (ev.name === 'run_probe' && Array.isArray(ev.questions) && ev.questions.length) {
+            fillQuizSkeleton(ev.questions, 'probe');
             pendingCards.push({ items: ev.questions, kind: 'probe' });
           } else if (ev.name === 'check' && Array.isArray(ev.questions) && ev.questions.length) {
             // server-orchestrated continue fires its check through this event
+            fillQuizSkeleton(ev.questions, 'check');
             pendingCards.push({ items: ev.questions, kind: 'check' });
           } else if (ev.name === 'start_review' && Array.isArray(ev.review_cards) && ev.review_cards.length) {
             pendingReviewCards = pendingReviewCards.concat(ev.review_cards);
           } else if (ev.name === 'run_final_quiz' && Array.isArray(ev.questions) && ev.questions.length) {
+            fillQuizSkeleton(ev.questions, 'final');
             pendingCards.push({ items: ev.questions, kind: 'final' });
           } else if (ev.name === 'build_plan') {
             // Refresh sidebar plan list immediately (don't wait for page reload)
@@ -2666,10 +2881,11 @@ async function sendMessage() {
                 validation: { status: 'validated' } });
             } else if (a.kind === 'figure' && a.html) {
               const ftitle = a.title || 'Figure';
-              // R3: reserve the figure box NOW (skeleton + honest 'drawing…'
-              // badge) so the layout never jumps when the content paints at
-              // turn-end; keyed by title so the flush repaints this same box.
-              ensureLiveFigureEntry(figureKey(ftitle), ++artifactCounter, `tr-fig-live-${artifactCounter}`);
+              // D3: adopt the early tool_call-time skeleton when one is
+              // shimmering (no second mount, no jump); otherwise reserve the
+              // box now so the layout still never jumps at turn-end paint.
+              let entry = adoptPendingFigureEntry(figureKey(ftitle));
+              if (!entry) entry = ensureLiveFigureEntry(figureKey(ftitle), ++artifactCounter, `tr-fig-live-${artifactCounter}`);
               pendingFigures.push({ title: ftitle, html: a.html });
             }
           }
@@ -2695,15 +2911,12 @@ async function sendMessage() {
         } else if (ev.type === 'error') {
           stream_done = true;
           done_error_message = ev.message || 'Generation failed';
-          // surface provider errors in the transcript immediately instead of
-          // waiting for the finalize block (which drops them whenever prose
-          // was already streamed)
+          // D5: exactly one terminal notice per turn. The live surface goes
+          // through surfaceTurnError (tagged by turn epoch), so a later
+          // watchdog/network failure in the same turn REPLACES this notice
+          // instead of stacking a second bubble on top of it.
           sse_error_surfaced = true;
-          const err_el = document.createElement('div');
-          err_el.className = 'msg msg--assistant';
-          err_el.innerHTML = `<div class="msg__role">Sage</div><div class="msg__bubble"><span style="color:var(--love)">${esc(`Error: ${done_error_message}`)}</span></div>`;
-          box.appendChild(err_el);
-          box.scrollTop = box.scrollHeight;
+          surfaceTurnError(`Error: ${done_error_message}`, current_turn_epoch);
         }
       } catch (_) {}
     };
@@ -2737,12 +2950,18 @@ async function sendMessage() {
     was_aborted = e.name === 'AbortError';
     cancel_delta_paint();
     if (!was_aborted) {
-      // watchdog or network failure: kill the underlying fetch so the server
-      // sees the disconnect and cancels its generation instead of running on
+      // Watchdog or network failure: stop the underlying fetch so the server
+      // recognizes the disconnection and cancels generation rather than continuing.
+      // Show ONE tagged notification (replaces this turn's prior SSE error
+      // notice instead of stacking); any partial prose already streamed stays
+      // as-is above the notice.
       removeTypingIndicator();
       try { ctrl.abort(); } catch (_) {}
-      bubble = bubble_started ? bubble : addStreamingMessage();
-      bubble.innerHTML = `<div style="color:var(--love)">${esc(e.name === 'WatchdogAbort' ? 'Connection stalled. Check your network and try again.' : 'Connection error')}</div>`;
+      sse_error_surfaced = true;
+      done_error_message = e.name === 'WatchdogAbort'
+        ? 'The connection stalled. Please check your network and try again.'
+        : 'Connection error. Please try again.';
+      surfaceTurnError(done_error_message, current_turn_epoch);
     }
   }
 
@@ -2766,6 +2985,11 @@ async function sendMessage() {
     const txt = document.createTextNode(sp.textContent);
     sp.replaceWith(txt);
   });
+  // D5: exactly ONE terminal outcome per turn. Precedence: real prose wins;
+  // otherwise an error notice (already surfaced live through surfaceTurnError,
+  // tagged by epoch, so no second copy is added here); otherwise server-only
+  // turns whose cards/actions ARE the turn; otherwise - and ONLY then - the
+  // generic dead-end notice (never stacked on top of an error).
   let assistant_msg = null;
   const already_rendered = !!fullText && (bubble_started || (document.getElementById('streaming-msg') !== null));
   if (fullText) {
@@ -2775,14 +2999,22 @@ async function sendMessage() {
     fullText = dedupeQuestionText(fullText);
     assistant_msg = addMessage('assistant', fullText, { no_word_anim: already_rendered });
   } else if (was_aborted) {
-  } else if (done_error_message && !sse_error_surfaced) {
-    assistant_msg = addMessage('assistant', esc(`Error: ${done_error_message}`));
+  } else if (done_error_message) {
+    if (!sse_error_surfaced) {
+      // Defensive: an error that somehow never reached the live surface gets
+      // its single notice here. Never alongside the generic fallback below.
+      assistant_msg = addMessage('assistant', esc(`Error: ${done_error_message}`));
+    }
   } else if (pendingCards.length || pendingReviewCards.length || pendingFigures.length || (Array.isArray(done_actions) && done_actions.length) || (Array.isArray(done_web_sources) && done_web_sources.length)) {
     // server-only turns (hidden continue, tool-only probe rounds) legitimately
     // carry no prose: the cards/actions below ARE the turn, no dead-end bubble
   } else {
+    // Ghost-row guard: never append an empty assistant row (no content after
+    // markdown/strip passes). A blank reply IS a failure worth one notice.
     assistant_msg = addMessage('assistant', 'Sage could not produce a response. Please try again.');
   }
+  clearUnfilledGenSlots();          // D3/D9: drop skeletons nothing ever fed
+  think_turn_complete();            // D8: strip collapses here and nowhere else
   if (assistant_msg) {
     append_citation_chips(assistant_msg, citation_ids, meta_chunks);
     append_web_source_chips(assistant_msg, done_web_sources);
@@ -2818,7 +3050,15 @@ async function sendMessage() {
     pendingCards = [];
     // Cards are the lesson's rhythm: after prose, the interactive questions
     // render immediately below the reply. no extra Continue gate in between.
-    batches.forEach(({ items, kind }) => start_probe_batch(items, kind));
+    batches.forEach(({ items, kind }) => {
+      start_probe_batch(items, kind);
+      // D4: every question batch also lands in the artifacts rail. When the
+      // early skeleton absorbed this batch (fillQuizSkeleton) the qkey dedupe
+      // makes this a no-op; backstop-fired rounds (deterministic probe,
+      // hidden-check, final-quiz backstop - tool_result without a prior
+      // tool_call frame) get their rail entry here.
+      mountQuestionRailMirror(items, kind);
+    });
   }
   if (pending_probe_reply) {
     const reply = pending_probe_reply;
@@ -3205,7 +3445,14 @@ async function loadSession(id) {
     diagramBody.querySelectorAll('.artifact-card, .figure-wrap').forEach(el => el.remove());
     updateArtifactsCount();
     if (data.messages) data.messages.forEach(m => {
-      const el = addMessage(m.role, m.role === 'assistant' ? stripAllQuestions(m.content, data.quiz) : m.content, m.role === 'assistant' ? {no_word_anim: true} : undefined);
+      const content = m.role === 'assistant' ? stripAllQuestions(m.content, data.quiz) : m.content;
+      // Ghost-row guard: never re-render an empty assistant row. A blank
+      // message (partial write before content landed, or a strip pass that
+      // ate everything) renders as a bare "Sage" label with no bubble - the
+      // empty-role-row artifact in the report. Skip it entirely on reload;
+      // one honest notice is worth more than an empty label row.
+      if (m.role === 'assistant' && !String(content == null ? '' : content).trim()) return;
+      const el = addMessage(m.role, content, m.role === 'assistant' ? {no_word_anim: true} : undefined);
       // re-attach the turn's action chips from the persisted payload so a
       // reload keeps the Continue buttons instead of losing them
       if (m.role === 'assistant' && Array.isArray(m.actions) && m.actions.length) append_action_chips(el, m.actions);
@@ -3226,7 +3473,12 @@ async function loadSession(id) {
       if (pending.length) {
         const byKind = {};
         pending.forEach(q => { (byKind[q.kind] = byKind[q.kind] || []).push(q); });
-        Object.keys(byKind).forEach(kind => start_probe_batch(byKind[kind], kind));
+        Object.keys(byKind).forEach(kind => {
+          start_probe_batch(byKind[kind], kind);
+          // D4: a fresh page load mirrors each restored batch into the rail
+          // too (qkey dedupe vs any card restoreArtifacts may add).
+          mountQuestionRailMirror(byKind[kind], kind);
+        });
       }
       // persisted answered/skipped questions render as locked result cards so a
       // refresh keeps the whole question history, not just the streamed prose.
@@ -3468,7 +3720,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
       const strict_btn = document.createElement('button');
       strict_btn.type = 'button';
       strict_btn.className = 'composer-toast__btn';
-      strict_btn.textContent = 'Strict mode \u2014 answer only from these';
+      strict_btn.textContent = 'Strict mode, answer only from these';
       strict_btn.addEventListener('click', enable_strict_mode);
       composer_toast.append(label, strict_btn);
       composer_toast.hidden = false;
