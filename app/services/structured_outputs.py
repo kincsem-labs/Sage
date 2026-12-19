@@ -138,6 +138,43 @@ class StructuredOutputService:
             return f"{len(questions)} questions"
         return None
 
+    async def persist_draft(
+        self, session_id: str, kind: str, draft, citations=None, attempts=1
+    ) -> None:
+        """Persist one VALIDATED tool-path draft as a full envelope row.
+
+        Same storage shape as ``_persist`` (GET /sessions/{id}/outputs reads
+        ``payload.content.*``), so a generate_* tool result survives a page
+        refresh exactly like a POST-generated one. The tool path validates
+        through its own retry loop, so no second LLM call happens here;
+        ``draft`` is the already-validated output model from that loop. A
+        failed write is logged and swallowed, never propagated.
+        """
+        try:
+            content, resolved_kind = await self._build_content(draft, kind)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "tool-path draft could not be built for persistence", exc_info=True
+            )
+            return
+        if isinstance(content, QuizOutputContent):
+            # quiz artifacts persist through their learning-service paths;
+            # a generate_quiz-style tool must not double-write them
+            return
+        envelope = self._envelope(
+            session_id,
+            resolved_kind,
+            content,
+            list(citations or []),
+            max(1, min(int(attempts), 2)),
+        )
+        try:
+            self._persist(session_id, envelope)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "tool-path generated output could not be persisted", exc_info=True
+            )
+
     def _persist(self, session_id: str, envelope) -> None:
         """Store one successfully generated artifact so refreshes keep it.
 

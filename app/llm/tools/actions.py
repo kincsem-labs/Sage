@@ -139,12 +139,14 @@ async def _run_generate(kind: str, arguments: dict, ctx) -> dict:
     ]
     validate_fn = ctx.validate_fn or validate_output
     output = None
+    attempts_used = 0
     for attempt in range(2):
         text, error_text = await ctx.llm.complete_json(messages)
         try:
             if text is None:
                 raise ValueError((error_text or "upstream").split(":", 1)[0])
             output = validate_fn(parse_exact_json(text), kind)
+            attempts_used = attempt + 1
             break
         except (ModelOutputError, ValidationError, ValueError) as exc:
             stable_code = _issue_code(exc)
@@ -168,6 +170,22 @@ async def _run_generate(kind: str, arguments: dict, ctx) -> dict:
             )
     if output is None:
         return {"error": "invalid_output"}
+    conn = getattr(ctx, "conn", None)
+    if conn is not None:
+        # M4: every SUCCESSFUL generate_* result lands as one
+        # generated_outputs row so tool-driven artifacts survive a refresh.
+        # The retry loop above returns early on final failure, so exactly
+        # one write happens here per success; failures persisted nothing.
+        from app.services.structured_outputs import StructuredOutputService
+
+        citations = [
+            str(chunk["id"])
+            for chunk in (getattr(ctx, "chunks", None) or [])
+            if isinstance(chunk, dict) and chunk.get("id")
+        ]
+        await StructuredOutputService(conn, ctx.settings).persist_draft(
+            ctx.session_id, kind, output, citations, attempts=attempts_used
+        )
     payload = output.model_dump()
     payload["kind"] = kind
     return payload
