@@ -172,10 +172,6 @@ async def _run_generate(kind: str, arguments: dict, ctx) -> dict:
         return {"error": "invalid_output"}
     conn = getattr(ctx, "conn", None)
     if conn is not None:
-        # M4: every SUCCESSFUL generate_* result lands as one
-        # generated_outputs row so tool-driven artifacts survive a refresh.
-        # The retry loop above returns early on final failure, so exactly
-        # one write happens here per success; failures persisted nothing.
         from app.services.structured_outputs import StructuredOutputService
 
         citations = [

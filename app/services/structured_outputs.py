@@ -145,10 +145,13 @@ class StructuredOutputService:
 
         Same storage shape as ``_persist`` (GET /sessions/{id}/outputs reads
         ``payload.content.*``), so a generate_* tool result survives a page
-        refresh exactly like a POST-generated one. The tool path validates
-        through its own retry loop, so no second LLM call happens here;
-        ``draft`` is the already-validated output model from that loop. A
-        failed write is logged and swallowed, never propagated.
+        refresh exactly like a POST-generated one. Callers persist AFTER
+        their own validation succeeds and return early on final failure, so
+        exactly one row exists per success and none per failure; no second
+        LLM call happens here. A failed write is logged and swallowed, never
+        propagated. Quiz drafts are skipped: those artifacts persist through
+        their learning-service paths, and a generate_quiz-style tool must not
+        double-write them.
         """
         try:
             content, resolved_kind = await self._build_content(draft, kind)
@@ -158,8 +161,6 @@ class StructuredOutputService:
             )
             return
         if isinstance(content, QuizOutputContent):
-            # quiz artifacts persist through their learning-service paths;
-            # a generate_quiz-style tool must not double-write them
             return
         envelope = self._envelope(
             session_id,
