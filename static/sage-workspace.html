@@ -1216,12 +1216,20 @@ function makeLiveFigureBox(minHeightPx) {
       scope.appendChild(holder);
       if (!painted) {
         painted = true;
-        // double-rAF: skeleton gets one committed frame, then content fades
-        // in while the reserved box keeps its height stable
-        requestAnimationFrame(() => requestAnimationFrame(() => {
+        // Idempotent swap: skeleton removes exactly once, content fades in
+        // inside the reserved box. Primary path is double-rAF (one committed
+        // shimmer frame first); the timer backstop covers rAF starvation --
+        // hidden or throttled tabs stop producing frames, and without the
+        // fallback the skeleton would hang forever after paint().
+        let swapped = false;
+        const swapToContent = () => {
+          if (swapped) return;
+          swapped = true;
           if (skel.parentNode) skel.remove();
           box.classList.add('fig-ready');
-        }));
+        };
+        requestAnimationFrame(() => requestAnimationFrame(swapToContent));
+        setTimeout(swapToContent, 600);
       }
       return holder;
     },
