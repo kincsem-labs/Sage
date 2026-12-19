@@ -271,6 +271,27 @@
 @media (prefers-reduced-motion: reduce){
   .figure-wrap .artifact-card.fig-mounted,.figure-wrap .artifact-card.fig-mounted .artifact-card__header,.figure-wrap .artifact-card.fig-mounted .artifact-card__figure{animation:none}
 }
+/* ---- R3: live figure boxes -------------------------------------------
+   A figure/diogram box reserves its size FIRST (shimmer skeleton, fixed
+   min-height), then the real content fades/swaps in inside the SAME box —
+   the surrounding layout never resize-jumps. Incremental repaints for an
+   existing figure replace content in place. Class-gated skeletons: without
+   JS mounting nothing hides. prefers-reduced-motion => instant swap. */
+.fig-skeleton{position:relative;overflow:hidden;border-radius:var(--r);background:var(--surface-sunken);display:flex;flex-direction:column;gap:12px;padding:var(--space-5);min-height:inherit}
+.fig-skeleton__bar{height:12px;border-radius:6px;width:78%;background:linear-gradient(90deg,var(--overlay) 25%,var(--surface-warm) 45%,var(--overlay) 65%);background-size:300% 100%;animation:sageShimmer 1.5s linear infinite}
+.fig-skeleton__bar--mid{width:58%}
+.fig-skeleton__bar--short{width:34%}
+@keyframes sageShimmer{0%{background-position:100% 0}100%{background-position:-100% 0}}
+.artifact-figure-box{position:relative;display:flex;align-items:center;justify-content:center;background:var(--surface-sunken);border-radius:var(--r);transition:min-height var(--dur-slow) var(--ease)}
+.artifact-figure-box .fig-content{width:100%;opacity:0;transform:translateY(5px);transition:opacity 320ms var(--ease),transform 320ms var(--ease)}
+.artifact-figure-box.fig-ready .fig-content{opacity:1;transform:none}
+.artifact-figure-box .fig-content svg{max-width:100%;height:auto;display:block;margin:0 auto}
+.artifact-figure-box .fig-content img{max-width:100%;height:auto}
+@media (prefers-reduced-motion: reduce){
+  .fig-skeleton__bar{animation:none}
+  .artifact-figure-box,.artifact-figure-box .fig-content{transition:none}
+  .artifact-figure-box .fig-content{opacity:1;transform:none}
+}
 /* ---- R1: paragraph-by-paragraph answer reveal ------------------------
    New top-level blocks inside a rendered assistant bubble fade/rise in one
    by one (the delta renderer re-renders markdown repeatedly; newly appeared
@@ -1071,52 +1092,138 @@ function sanitizeFigureHtml(html) {
   return doc.body.innerHTML;
 }
 
-function buildFigureCard(envelope, artifact) {
+/* ---- R3: live figure box primitive ------------------------------------
+   Mount-first pattern: a sized box with a shimmer skeleton reserves space
+   immediately; paint(html) fills it behind a short fade INSIDE the same
+   box. Later paints for the same figure replace content in place (no
+   resize-jump of surrounding layout, no stacked duplicate cards). */
+function makeLiveFigureBox(minHeightPx) {
+  const box = document.createElement('div');
+  box.className = 'artifact-figure-box';
+  box.style.minHeight = minHeightPx + 'px';
+  const skel = document.createElement('div');
+  skel.className = 'fig-skeleton';
+  skel.setAttribute('aria-hidden', 'true');
+  skel.innerHTML = '<div class="fig-skeleton__bar"></div><div class="fig-skeleton__bar fig-skeleton__bar--mid"></div><div class="fig-skeleton__bar fig-skeleton__bar--short"></div>';
+  box.appendChild(skel);
+  const content = document.createElement('div');
+  content.className = 'fig-content';
+  box.appendChild(content);
+  let painted = false;
+  return {
+    box,
+    paint(html) {
+      content.innerHTML = html || '';
+      if (!painted) {
+        painted = true;
+        // double-rAF: skeleton gets one committed frame, then content fades
+        // in while the reserved box keeps its height stable
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (skel.parentNode) skel.remove();
+          box.classList.add('fig-ready');
+        }));
+      }
+      return content;
+    },
+    get ready() { return painted; },
+  };
+}
+
+function buildFigureShell(title, number, outputId) {
+  // Shared card chrome for both paths (turn-end flush + live mount): the
+  // box is ALWAYS mounted as a live figure box (skeleton first), so callers
+  // can defer paint(html) until the content is actually available.
   const card = document.createElement('article');
   card.className = 'artifact-card';
   card.dataset.kind = 'figure';
-  card.setAttribute('aria-label', envelope.content.title);
+  card.setAttribute('aria-label', title);
   const marker = document.createElement('span');
   marker.className = 'artifact-card__marker';
-  marker.textContent = formatMarker(artifact.number);
-  const title = document.createElement('h3');
-  title.className = 'artifact-card__title';
-  title.textContent = envelope.content.title;
+  marker.textContent = formatMarker(number);
+  const heading = document.createElement('h3');
+  heading.className = 'artifact-card__title';
+  heading.textContent = title;
   const badge = document.createElement('span');
   badge.className = 'artifact-card__badge';
-  badge.textContent = 'rendered';
+  badge.textContent = 'drawing\u2026';
   const header = document.createElement('header');
   header.className = 'artifact-card__header';
   header.appendChild(marker);
-  header.appendChild(title);
+  header.appendChild(heading);
   header.appendChild(badge);
   const content = document.createElement('div');
   content.className = 'artifact-card__content artifact-card__figure-content';
-  const wrap = document.createElement('div');
-  wrap.className = 'artifact-card__figure';
-  const clean = sanitizeFigureHtml(envelope.content.html || '');
-  if (clean.includes('<svg')) {
-    wrap.innerHTML = clean;
-    // neutralize fixed pixel geometry: svg scales via viewBox, wrappers go auto,
-    // otherwise a div hardcoded to the svg's native height clips it when the
-    // card renders wider than the authored width
-    wrap.querySelectorAll('svg').forEach((svg) => {
-      svg.removeAttribute('width');
-      svg.removeAttribute('height');
-      svg.style.maxWidth = '100%';
-      svg.style.height = 'auto';
-    });
-    wrap.querySelectorAll('div, span, figure').forEach((el) => {
-      if (el.style.height && el.style.height.endsWith('px')) el.style.height = 'auto';
-    });
-  } else {
-    wrap.innerHTML = '<div class="artifact-card__diagram-error">The figure could not be rendered. Ask Sage to regenerate.</div>';
-  }
-  content.appendChild(wrap);
+  const figbox = makeLiveFigureBox(240);
+  content.appendChild(figbox.box);
   card.appendChild(header);
   card.appendChild(content);
+  card.dataset.outputId = String(outputId || title || '');
+  card._figbox = figbox;
   return card;
 }
+
+function prepareFigureContent(inner) {
+  // neutralize fixed pixel geometry: svg scales via viewBox, wrappers go auto,
+  // otherwise a div hardcoded to the svg's native height clips it when the
+  // card renders wider than the authored width
+  inner.querySelectorAll('svg').forEach((svg) => {
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+  });
+  inner.querySelectorAll('div, span, figure').forEach((el) => {
+    if (el.style.height && el.style.height.endsWith('px')) el.style.height = 'auto';
+  });
+  return inner;
+}
+
+function paintFigureInto(entry, html) {
+  const clean = sanitizeFigureHtml(html || '');
+  const badge = entry.card.querySelector('.artifact-card__badge');
+  if (!clean.trim()) {
+    // unusable payload: degrade honestly instead of leaving an eternal skeleton
+    if (entry.figbox.ready) { /* keep prior good paint */ }
+    else {
+      const fb = entry.figbox.box.querySelector('.fig-skeleton');
+      if (fb) fb.remove();
+      const err = document.createElement('div');
+      err.className = 'artifact-card__diagram-error';
+      err.textContent = 'The figure could not be rendered. Ask Sage to regenerate.';
+      entry.figbox.box.appendChild(err);
+      entry.figbox.box.classList.add('fig-ready');
+    }
+    if (badge) badge.textContent = 'unavailable';
+    entry.painted = true;
+    return;
+  }
+  const inner = entry.figbox.paint(clean);
+  prepareFigureContent(inner);
+  if (badge && entry.figbox.ready) badge.textContent = 'rendered';
+  entry.painted = true;
+}
+
+/* ---- R3: live figure registry ----------------------------------------
+   One reserved box per figure TITLE within a turn. tool_result mounts the
+   skeleton IMMEDIATELY (space reserved, shimmer = honest "drawing…"), the
+   flush at turn end paints the real content into the SAME box. A repeated
+   fragment with an identical title repaints in place instead of stacking a
+   duplicate card — the layout never resize-jumps. */
+let liveFigureEntries = [];
+function figureKey(title) { return String(title || 'Figure').trim().toLowerCase(); }
+function ensureLiveFigureEntry(key, number, outputId) {
+  let entry = liveFigureEntries.find(e => e.key === key);
+  if (entry) return entry;
+  const wrap = document.createElement('div');
+  wrap.className = 'probe-wrap figure-wrap';
+  const card = buildFigureShell(key.charAt(0).toUpperCase() + key.slice(1), number, outputId);
+  wrap.appendChild(card);
+  box.appendChild(wrap);
+  entry = { key, wrap, card, figbox: card._figbox, painted: false };
+  liveFigureEntries.push(entry);
+  return entry;
+}
+function resetLiveFigureRegistry() { liveFigureEntries = []; }
 
 function buildTodoCard(envelope, artifact) {
   const card = document.createElement('article');
@@ -1313,7 +1420,12 @@ function appendArtifact(envelope) {
   if (kind === ARTIFACT_KIND.DIAGRAM) {
     element = buildDiagramCard(envelope, artifact);
   } else if (kind === ARTIFACT_KIND.FIGURE) {
-    element = buildFigureCard(envelope, artifact);
+    // R3: shell mounts skeleton-first via the registry; painting happens
+    // right below (or later for incremental repaints keyed by title).
+    const key = figureKey(envelope.content && envelope.content.title);
+    const entry = ensureLiveFigureEntry(key, number, envelope.id || '');
+    element = entry.card;
+    if (envelope.content && envelope.content.html) paintFigureInto(entry, envelope.content.html);
   } else if (kind === ARTIFACT_KIND.TODO) {
     element = buildTodoCard(envelope, artifact);
   } else if (kind === ARTIFACT_KIND.QUIZ) {
@@ -2509,16 +2621,13 @@ async function sendMessage() {
   if (pendingFigures.length) {
     const figs = pendingFigures;
     pendingFigures = [];
-    figs.forEach(({ title, html }) => {
-      const wrap = document.createElement('div');
-      wrap.className = 'probe-wrap figure-wrap';
-      const card = buildFigureCard({ content: { title, html } }, { number: figs.indexOf(html) + 1 });
-      // staged reveal on mount: card rises, header settles, finished drawing
-      // surfaces. Class set BEFORE insertion so the reveal starts at first
-      // paint; CSS-only, skipped entirely under prefers-reduced-motion.
-      card.classList.add('fig-mounted');
-      wrap.appendChild(card);
-      box.appendChild(wrap);
+    figs.forEach(({ title, html }, i) => {
+      // R3: paint into the SAME reserved box (same key/title dedupes), so a
+      // fragment that arrived mid-stream swaps content in place with no
+      // resize jump. New titles mount their shell here.
+      const entry = ensureLiveFigureEntry(figureKey(title), ++artifactCounter, `tr-fig-${i}`);
+      paintFigureInto(entry, html);
+      entry.card.classList.add('fig-mounted');
     });
   }
   if (pendingCards.length) {
