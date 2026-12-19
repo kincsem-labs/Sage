@@ -178,6 +178,16 @@
 .file-viewer__doc:empty{color:var(--meta);font-style:italic}
 .file-viewer__pdf{width:100%;height:78vh;border:1px solid var(--border);border-radius:var(--r);background:#fff;display:block}
 .diagram-panel__empty{color:var(--meta);font-size:13px;text-align:center;padding:var(--space-8) var(--space-4)}
+/* R7: Artifacts/Files tabs inside the right rail */
+.rail-tab{font-family:var(--font-display);font-size:13px;font-weight:500;color:var(--muted);background:none;border:none;border-bottom:2px solid transparent;padding:6px 2px;cursor:pointer;transition:color var(--dur) var(--ease),border-color var(--dur) var(--ease)}
+.rail-tab+.rail-tab{margin-left:var(--space-4)}
+.rail-tab:hover{color:var(--fg)}
+.rail-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.diagram-panel__body[hidden]{display:none}
+.file-viewer[hidden]{display:none}
+.diagram-panel__count{font-family:var(--font-mono);font-size:11px;color:var(--meta);white-space:nowrap}
+.probe-wrap.figure-wrap{margin:0;padding:0}
+@media (prefers-reduced-motion: reduce){.rail-tab{transition:none}}
 .artifact-card{position:relative;background:var(--bg);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--r);padding:var(--space-4);display:flex;flex-direction:column;gap:var(--space-3)}
 .artifact-card[data-kind="mermaid"]{border-left-color:var(--foam)}
 .artifact-card[data-kind="todo"]{border-left-color:var(--rose)}
@@ -437,14 +447,22 @@
       </div>
     </main>
 
-    <aside class="diagram-panel" id="diagramPanel" aria-label="File viewer">
+    <aside class="diagram-panel" id="diagramPanel" aria-label="Artifacts and files">
       <div class="diagram-panel__header">
-        <div class="diagram-panel__title">
-          <span>File</span>
+        <div class="diagram-panel__title" role="tablist" aria-label="Right rail sections">
+          <button type="button" class="rail-tab active" id="rail-tab-artifacts" data-rail="artifacts" role="tab" aria-selected="true">Artifacts</button>
+          <button type="button" class="rail-tab" id="rail-tab-files" data-rail="files" role="tab" aria-selected="false">Files</button>
         </div>
-        <button class="icon-btn" id="closeDiagram" aria-label="Close file viewer" style="width:28px;height:28px"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4L4 12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button>
+        <span class="diagram-panel__count" id="artifacts-count"></span>
+        <button class="icon-btn" id="closeDiagram" aria-label="Close right rail" style="width:28px;height:28px"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4L4 12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button>
       </div>
-      <div class="file-viewer" id="fileViewer">
+      <!-- R7: quizzes + artifacts live in the RIGHT rail so the left pane is
+           primarily chat text (readable without scrolling). Narrow/mobile
+           keeps the stacked overlay fallback already handled by CSS. -->
+      <div class="diagram-panel__body" id="artifactRail" role="tabpanel" aria-labelledby="rail-tab-artifacts">
+        <div class="diagram-panel__empty" id="artifacts-empty">No artifacts yet — figures, quizzes and checklists Sage generates land here.</div>
+      </div>
+      <div class="file-viewer" id="fileViewer" role="tabpanel" aria-labelledby="rail-tab-files" hidden>
         <div class="file-viewer__empty">No files in this session. Upload a file and Sage will teach from it here.</div>
       </div>
     </aside>
@@ -553,15 +571,41 @@ function escAttr(s){return esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 const box = document.getElementById('messages');
 const chatEl = document.getElementById('chat');
 const diagramPanel = document.getElementById('diagramPanel');
-// artifacts rail removed; a harmless shim so legacy artifact card functions no-op
+// R7: the right rail is REAL again — quizzes + artifacts mount here so the
+// left pane stays primarily chat text. Legacy names kept so existing card
+// code paths keep working unchanged.
+const artifactRailEl = document.getElementById('artifactRail');
 const diagramBody = {
-  querySelector: () => null,
-  querySelectorAll: () => [],
-  appendChild: () => {},
-  prepend: () => {},
-  innerHTML: '',
-  scrollTop: 0,
+  _el: artifactRailEl,
+  querySelector(sel) { return artifactRailEl ? artifactRailEl.querySelector(sel) : null; },
+  querySelectorAll(sel) { return artifactRailEl ? artifactRailEl.querySelectorAll(sel) : []; },
+  appendChild(el) { if (artifactRailEl) artifactRailEl.appendChild(el); },
+  prepend(el) { if (artifactRailEl) artifactRailEl.prepend(el); },
+  get innerHTML() { return artifactRailEl ? artifactRailEl.innerHTML : ''; },
+  set innerHTML(v) { if (artifactRailEl) artifactRailEl.innerHTML = v; },
+  get scrollTop() { return artifactRailEl ? artifactRailEl.scrollTop : 0; },
+  set scrollTop(v) { if (artifactRailEl) artifactRailEl.scrollTop = v; },
 };
+/* Rail tab switcher: Artifacts vs Files panels share the same aside.
+   Declared as a function because fileViewerEl/renderFileTab are defined
+   further down; initRailTabs() is invoked after they exist. */
+function initRailTabs() {
+  const filesTab = document.getElementById('rail-tab-files');
+  const artTab = document.getElementById('rail-tab-artifacts');
+  if (!filesTab || !artTab) return;
+  function select(which) {
+    const showFiles = which === 'files';
+    filesTab.classList.toggle('active', showFiles);
+    artTab.classList.toggle('active', !showFiles);
+    filesTab.setAttribute('aria-selected', String(showFiles));
+    artTab.setAttribute('aria-selected', String(!showFiles));
+    if (fileViewerEl) fileViewerEl.hidden = !showFiles;
+    if (artifactRailEl) artifactRailEl.hidden = showFiles;
+    if (showFiles && typeof renderFileTab === 'function') renderFileTab();
+  }
+  filesTab.addEventListener('click', () => select('files'));
+  artTab.addEventListener('click', () => select('artifacts'));
+}
 const input = document.getElementById('message-input');
 const sendBtn = document.getElementById('send-btn');
 const stopBtn = document.getElementById('stop-btn');
@@ -616,7 +660,8 @@ function toggleSidebar() {
 }
 try{ reconcile_sidebar(); }catch(e){}
 // Mobile: artifacts rail defaults CLOSED so it never covers the chat (it overlays full-width there).
-// Desktop: rail stays open as a persistent side panel.
+// Desktop: R7 — the rail is the artifact home, so it opens by default and
+// only a deliberate close hides it (userClosed persists for the session).
 (function(){
   const mq = window.matchMedia('(max-width:1023px)');
   const railEl = document.getElementById('diagramPanel');
@@ -624,14 +669,12 @@ try{ reconcile_sidebar(); }catch(e){}
     if(!railEl) return;
     if(mq.matches){ railEl.classList.add('closed'); }
     else if (railEl.dataset.userClosed) { railEl.classList.add('closed'); }
-    else {
-      railEl.classList.add('closed');  // file viewer stays closed until a file is opened
-    }
+    else { railEl.classList.remove('closed'); }   // desktop: artifacts visible beside chat
   }
   applyRailDefault();
   mq.addEventListener('change', e => {
     if(e.matches){ railEl.classList.add('closed'); }
-    else if (!railEl.dataset.userClosed && fileViewerEl && fileViewerEl.innerHTML.trim()) {
+    else if (!railEl.dataset.userClosed) {
       railEl.classList.remove('closed');
     }
   });
@@ -651,6 +694,9 @@ document.getElementById('rail-btn')?.addEventListener('click', () => {
   else { delete panel.dataset.userClosed; openArtifactsRail(); }
 });
 document.getElementById('closeSidebar')?.addEventListener('click', close_sidebar);
+// R7: wire the Artifacts/Files rail tabs (select() closes over fileViewerEl
+// /renderFileTab lazily, evaluated at click time once they exist).
+try { initRailTabs(); } catch (e) {}
 
 function sync_nav_workspace() {
   const link = document.getElementById('nav-workspace');
@@ -956,7 +1002,16 @@ function focusPlanArtifact(card) {
 function show_card(card) { setTimeout(() => { card.classList.add('visible'); wrapQuizWords(card); }, 60); }
 
 function updateArtifactsCount() {
-  // artifacts rail removed; nothing to count
+  const el = document.getElementById('artifacts-count');
+  if (!el) return;
+  const n = diagramBody.querySelectorAll('.artifact-card').length;
+  el.textContent = n ? `${n} item${n === 1 ? '' : 's'}` : '';
+  refreshRailEmpty();
+}
+function refreshRailEmpty() {
+  const empty = document.getElementById('artifacts-empty');
+  if (!empty) return;
+  empty.hidden = !!diagramBody.querySelector('.artifact-card');
 }
 
 function formatMarker(n) {
@@ -1003,6 +1058,19 @@ async function renderMermaidIn(container, source) {
 }
 
 function buildDiagramCard(envelope, artifact) {
+  const card = document.createElement('article');
+  card.className = 'artifact-card';
+  card.dataset.kind = ARTIFACT_KIND.DIAGRAM;
+  card.setAttribute('aria-label', envelope.content && envelope.content.title || 'Diagram');
+  const marker = document.createElement('span');
+  marker.className = 'artifact-card__marker';
+  marker.textContent = formatMarker(artifact.number);
+  const title = document.createElement('h3');
+  title.className = 'artifact-card__title';
+  title.textContent = (envelope.content && envelope.content.title) || 'Diagram';
+  const badge = document.createElement('span');
+  badge.className = 'artifact-card__badge';
+  badge.textContent = 'rendered';
   const header = document.createElement('header');
   header.className = 'artifact-card__header';
   header.appendChild(marker);
@@ -1240,7 +1308,10 @@ function paintFigureInto(entry, html) {
    skeleton IMMEDIATELY (space reserved, shimmer = honest "drawing…"), the
    flush at turn end paints the real content into the SAME box. A repeated
    fragment with an identical title repaints in place instead of stacking a
-   duplicate card — the layout never resize-jumps. */
+   duplicate card — the layout never resize-jumps.
+
+   R7: figure cards mount in the RIGHT rail (same home as every other
+   artifact) so the left pane stays primarily chat text. */
 let liveFigureEntries = [];
 function figureKey(title) { return String(title || 'Figure').trim().toLowerCase(); }
 function ensureLiveFigureEntry(key, number, outputId) {
@@ -1250,9 +1321,10 @@ function ensureLiveFigureEntry(key, number, outputId) {
   wrap.className = 'probe-wrap figure-wrap';
   const card = buildFigureShell(key.charAt(0).toUpperCase() + key.slice(1), number, outputId);
   wrap.appendChild(card);
-  box.appendChild(wrap);
+  diagramBody.appendChild(wrap);          // right rail, not the chat column
   entry = { key, wrap, card, figbox: card._figbox, painted: false };
   liveFigureEntries.push(entry);
+  openArtifactsRail();
   return entry;
 }
 function resetLiveFigureRegistry() { liveFigureEntries = []; }
@@ -1449,6 +1521,7 @@ function appendArtifact(envelope) {
   const number = ++artifactCounter;
   const artifact = { id: envelope.output_id, kind, number, element: null };
   let element = null;
+  let mounted_by_registry = false;   // figures self-mount into the rail
   if (kind === ARTIFACT_KIND.DIAGRAM) {
     element = buildDiagramCard(envelope, artifact);
   } else if (kind === ARTIFACT_KIND.FIGURE) {
@@ -1458,6 +1531,7 @@ function appendArtifact(envelope) {
     const entry = ensureLiveFigureEntry(key, number, envelope.id || '');
     element = entry.card;
     if (envelope.content && envelope.content.html) paintFigureInto(entry, envelope.content.html);
+    mounted_by_registry = true;
   } else if (kind === ARTIFACT_KIND.TODO) {
     element = buildTodoCard(envelope, artifact);
   } else if (kind === ARTIFACT_KIND.QUIZ) {
@@ -1467,21 +1541,73 @@ function appendArtifact(envelope) {
   }
   artifact.element = element;
   artifacts.push(artifact);
-  // All artifact kinds (diagrams, quizzes, checklists) render in the right
-  // "Artifacts" rail at the same card width as the flowcharts.
-  if (diagramBody.querySelector('.diagram-panel__empty')) diagramBody.innerHTML = '';
-  diagramBody.appendChild(element);
+  // All artifact kinds (figures, diagrams, quizzes, checklists) render in the
+  // RIGHT "Artifacts" rail at a consistent card width (R7), keeping the left
+  // pane primarily chat text.
+  const _emptyEl = diagramBody.querySelector('.diagram-panel__empty'); if (_emptyEl) _emptyEl.hidden = true;
+  if (!mounted_by_registry) diagramBody.appendChild(element);
   show_card(element);
   updateArtifactsCount();
   openArtifactsRail();
   return artifact;
 }
 
+/* ---- R6: restore persisted artifacts on reload ------------------------
+   GET /sessions/{id}/outputs returns every generated_outputs row oldest
+   first: {id, kind, title, payload, status, created_at}. Rebuild each
+   supported card into the rail so figures/quizzes/checklists survive a
+   page refresh instead of vanishing. Chat/teach envelopes carry no card
+   surface and are skipped. Unknown kinds never throw — worst case one
+   honest error card, matching live-mount behavior. */
+async function restoreArtifacts() {
+  if (!sessionId) return;
+  try {
+    const res = await apiFetch(`/sessions/${sessionId}/outputs`);
+    if (!res.ok) return;
+    const data = await res.json().catch(() => ({}));
+    const rows = Array.isArray(data.outputs) ? data.outputs : [];
+    for (const row of rows) {
+      try {
+        const kind = String(row.kind || '').toLowerCase();
+        if (kind === 'chat' || kind === 'teach') continue;   // no card surface
+        const payload = row.payload && typeof row.payload === 'object' ? row.payload : {};
+        const content = payload.content || {};
+        if (kind === 'figure') {
+          appendArtifact({ kind: ARTIFACT_KIND.FIGURE, output_id: payload.output_id || row.id,
+            content: { title: content.title || row.title || 'Figure', html: content.html || '' } });
+        } else if (kind === 'quiz') {
+          if (!Array.isArray(content.questions)) continue;
+          appendArtifact({ kind: ARTIFACT_KIND.QUIZ, output_id: payload.output_id || row.id,
+            content: { title: row.title || 'Quiz', questions: content.questions } });
+        } else if (kind === 'todo') {
+          if (!Array.isArray(content.items)) continue;
+          appendArtifact({ kind: ARTIFACT_KIND.TODO, output_id: payload.output_id || row.id,
+            content: { title: content.title || row.title || 'Checklist', items: content.items },
+            validation: { status: row.status || 'validated' } });
+        } else if (kind === 'mermaid') {
+          appendArtifact({ kind: ARTIFACT_KIND.DIAGRAM, output_id: payload.output_id || row.id,
+            content: { title: content.title || row.title || 'Diagram', source: content.source || '',
+              diagram_type: content.diagram_type || 'diagram' },
+            validation: { status: row.status || 'validated' } });
+        } else if (kind === 'latex') {
+          appendArtifact({ kind: ARTIFACT_KIND.DIAGRAM, output_id: payload.output_id || row.id,
+            content: { title: content.title || row.title || 'LaTeX', source: content.latex || '',
+              diagram_type: 'latex' },
+            validation: { status: row.status || 'validated' } });
+        }
+        // any other kind: intentionally ignored (forward-compatible)
+      } catch (_) {}
+    }
+    updateArtifactsCount();
+    refreshRailEmpty();
+  } catch (e) { /* offline/404: history simply shows without artifacts */ }
+}
+
 function appendErrorArtifact(kind, title, message) {
   artifactCounter += 1;
   const element = buildErrorCard(kind, title, message);
   artifacts.push({ id: `error-${artifactCounter}`, kind, number: artifactCounter, element });
-  if (diagramBody.querySelector('.diagram-panel__empty')) diagramBody.innerHTML = '';
+  const _emptyEl = diagramBody.querySelector('.diagram-panel__empty'); if (_emptyEl) _emptyEl.hidden = true;
   diagramBody.appendChild(element);
   show_card(element);
   updateArtifactsCount();
@@ -3055,8 +3181,9 @@ async function loadSession(id) {
     // load) so history never duplicates.
     box.innerHTML = '';
     artifacts.length = 0;
+    resetLiveFigureRegistry();   // per-turn figure shells belong to the old session view
     document.getElementById('plan-artifacts')?.querySelectorAll('.artifact-card').forEach(el => el.remove());
-    diagramBody.querySelectorAll('.artifact-card').forEach(el => el.remove());
+    diagramBody.querySelectorAll('.artifact-card, .figure-wrap').forEach(el => el.remove());
     updateArtifactsCount();
     if (data.messages) data.messages.forEach(m => {
       const el = addMessage(m.role, m.role === 'assistant' ? stripAllQuestions(m.content, data.quiz) : m.content, m.role === 'assistant' ? {no_word_anim: true} : undefined);
@@ -3089,6 +3216,12 @@ async function loadSession(id) {
     }
     loadSessionsList();
     refreshChipsForPhase();
+    // R6: restore persisted artifacts (figures/quizzes/todo/latex) beside the
+    // history so a refresh doesn't wipe them; also re-apply the completion
+    // state (lesson-complete CTA/hub must return on reload). Both are best
+    //-effort and never block chat history rendering.
+    restoreArtifacts().catch(() => {});
+    updateCompletionState();
   } catch (e) { console.error('Failed to load session:', e); }
 }
 
