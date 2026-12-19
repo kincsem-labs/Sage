@@ -2334,6 +2334,7 @@ async function sendMessage() {
   pendingCards = [];           // fresh render queue per turn
   pendingReviewCards = [];     // fresh review-card queue per turn
   pendingFigures = [];         // fresh figure queue per turn
+  resetLiveFigureRegistry();   // fresh skeleton boxes per turn (in-turn titles still dedupe/repaint)
   think_turn_end();            // fresh thinking-strip state per turn
   live_title_seen = false;     // fresh title-frame tracking per turn
   streaming = true;
@@ -2487,7 +2488,12 @@ async function sendMessage() {
                 content: { title: a.title || 'LaTeX', source: a.latex || '', diagram_type: 'latex' },
                 validation: { status: 'validated' } });
             } else if (a.kind === 'figure' && a.html) {
-              pendingFigures.push({ title: a.title || 'Figure', html: a.html });
+              const ftitle = a.title || 'Figure';
+              // R3: reserve the figure box NOW (skeleton + honest 'drawing…'
+              // badge) so the layout never jumps when the content paints at
+              // turn-end; keyed by title so the flush repaints this same box.
+              ensureLiveFigureEntry(figureKey(ftitle), ++artifactCounter, `tr-fig-live-${artifactCounter}`);
+              pendingFigures.push({ title: ftitle, html: a.html });
             }
           }
         } else if (ev.type === 'buffered_text') {
