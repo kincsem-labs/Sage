@@ -474,10 +474,10 @@
            primarily chat text (readable without scrolling). Narrow/mobile
            keeps the stacked overlay fallback already handled by CSS. -->
       <div class="diagram-panel__body" id="artifactRail" role="tabpanel" aria-labelledby="rail-tab-artifacts">
-        <div class="diagram-panel__empty" id="artifacts-empty">No artifacts yet — figures, quizzes and checklists Sage generates land here.</div>
+        <div class="diagram-panel__empty" id="artifacts-empty">No artifacts yet.</div>
       </div>
       <div class="file-viewer" id="fileViewer" role="tabpanel" aria-labelledby="rail-tab-files" hidden>
-        <div class="file-viewer__empty">No files in this session. Upload a file and Sage will teach from it here.</div>
+        <div class="file-viewer__empty">No files in this session.</div>
       </div>
     </aside>
   </div>
@@ -988,7 +988,7 @@ function renderFileTab() {
   fileViewerEl.innerHTML = '';
   const files = (currentSessionFiles || []).filter(f => f && f.id);
   if (!files.length) {
-    fileViewerEl.innerHTML = '<div class="file-viewer__empty">No files in this session. Upload a file and Sage will teach from it here.</div>';
+    fileViewerEl.innerHTML = '<div class="file-viewer__empty">No files in this session.</div>';
     return;
   }
   files.forEach(f => {
@@ -1975,7 +1975,7 @@ function renderStallStatus(silent) {
     const txt = document.createElement('span');
     txt.className = 'stall-txt';
     el.appendChild(txt);
-    el.appendChild(document.createTextNode(' \u2014 stop anytime'));
+    el.appendChild(document.createTextNode(' \u00b7 stop anytime'));
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'stall-stop';
@@ -2352,7 +2352,7 @@ function openAskMode() {
   body.className = 'artifact-card__content';
   const prompt = document.createElement('div');
   prompt.className = 'artifact-card__quiz-qtext typed';
-  prompt.textContent = 'Write TWO questions over what you just learned. Sage will answer each and grade whether it hits the key facts.';
+  prompt.textContent = 'Write two questions over this lesson.';
   const q1 = document.createElement('textarea');
   q1.className = 'ask-card__input'; q1.placeholder = 'Question 1';
   const q2 = document.createElement('textarea');
@@ -3720,7 +3720,7 @@ if (window.mermaid) window.mermaid.initialize({ startOnLoad: false, securityLeve
       const strict_btn = document.createElement('button');
       strict_btn.type = 'button';
       strict_btn.className = 'composer-toast__btn';
-      strict_btn.textContent = 'Strict mode \u2014 answer only from these';
+      strict_btn.textContent = 'Strict mode, answer only from these';
       strict_btn.addEventListener('click', enable_strict_mode);
       composer_toast.append(label, strict_btn);
       composer_toast.hidden = false;
