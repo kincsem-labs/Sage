@@ -12,8 +12,8 @@ from app.config import Settings
 # sweep on DBs whose schema_version stamp already equals this value (PERF-08),
 # so a stale stamp must never survive a schema edit. Bumping to 6 forces one
 # final full sweep on DBs stamped by earlier versions (#40/#47 changed the
-# schema without bumping).
-SCHEMA_VERSION = 6
+# schema without bumping). Bump to 7 adds generated_outputs.
+SCHEMA_VERSION = 7
 
 # fmt: off
 _DDL = """
@@ -189,6 +189,17 @@ CREATE TABLE IF NOT EXISTS watch_sources (
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS generated_outputs (
+    id           TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,
+    title        TEXT,
+    payload_json TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_outputs_session_created
+    ON generated_outputs (session_id, created_at);
 
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL

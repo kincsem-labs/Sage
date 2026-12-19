@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 
@@ -30,7 +31,7 @@ from app.models import (
 )
 from app.services.mermaid import validate_mermaid
 from app.services.sessions import SessionService
-from app.util import new_id
+from app.util import new_id, utc_now
 
 try:
     from app.services.web_search import search_web
@@ -44,6 +45,7 @@ _GENERATION_TIMEOUT_MESSAGE = (
 
 class StructuredOutputService:
     def __init__(self, conn: sqlite3.Connection, settings: Settings) -> None:
+        self.conn = conn
         self.sessions = SessionService(conn, settings)
 
     async def generate(self, session_id: str, request: StructuredOutputRequest, llm):
@@ -109,13 +111,81 @@ class StructuredOutputService:
             draft, request.output_kind, diagram_type
         )
         citations = [chunk["id"] for chunk in chunks]
-        return self._envelope(
+        envelope = self._envelope(
             session_id,
             kind,
             content,
             citations,
             attempts,
         )
+        try:
+            self._persist(session_id, envelope)
+        except Exception:
+            # durable storage is additive: a failed write must never turn a
+            # successfully generated artifact into a POST error
+            logging.getLogger(__name__).warning(
+                "generated output could not be persisted", exc_info=True
+            )
+        return envelope
+
+    @staticmethod
+    def _title_for(content) -> str | None:
+        title = getattr(content, "title", None)
+        if isinstance(title, str) and title.strip():
+            return title.strip()[:200]
+        questions = getattr(content, "questions", None)
+        if questions:
+            return f"{len(questions)} questions"
+        return None
+
+    def _persist(self, session_id: str, envelope) -> None:
+        """Store one successfully generated artifact so refreshes keep it.
+
+        Additive: the POST contract is untouched, the row simply makes the
+        same envelope readable back through GET /sessions/{id}/outputs. The
+        row id IS the envelope's output_id, so a client can match the POST
+        response against a later GET.
+        """
+        content = envelope.content
+        self.conn.execute(
+            "INSERT INTO generated_outputs "
+            "(id, session_id, kind, title, payload_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                envelope.output_id,
+                session_id,
+                envelope.kind,
+                self._title_for(content),
+                envelope.model_dump_json(),
+                utc_now(),
+            ),
+        )
+        self.conn.commit()
+
+    def list_outputs(self, session_id: str) -> list[dict]:
+        """Persisted artifacts for a session, oldest first."""
+        rows = self.conn.execute(
+            "SELECT id, session_id, kind, title, payload_json, created_at "
+            "FROM generated_outputs WHERE session_id = ? "
+            "ORDER BY created_at, rowid",
+            (session_id,),
+        ).fetchall()
+        outputs: list[dict] = []
+        for row in rows:
+            record = dict(row)
+            payload = record.pop("payload_json")
+            try:
+                parsed = json.loads(payload)
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+            outputs.append(
+                {
+                    **record,
+                    "payload": parsed,
+                    "status": (parsed or {}).get("validation", {}).get("status"),
+                }
+            )
+        return outputs
 
     @staticmethod
     async def _validate_mermaid(draft) -> str:
