@@ -49,6 +49,9 @@ from app.services.titles import (
 # R-06b: lesson-phase orchestration (hidden check / final quiz / fresh phase)
 # lives in app.services.progression now; turn delegates at three call sites.
 from app.services.progression import (
+    maybe_recover_plan as _maybe_recover_plan,
+)
+from app.services.progression import (
     current_phase as _current_phase_impl,
 )
 from app.services.progression import (
@@ -364,6 +367,27 @@ class TurnMixin:
                 # teaches in the answer turn's prose); wrong -> remediate and
                 # the model re-teaches. the server, never the model, owns
                 # advancement, so advance_lesson is not even a tool anymore.
+                # Phase-recovery gate (dead-end repair): a session whose
+                # phase implies a plan ('plan'/'teach') yet carries ZERO
+                # plan nodes with graded probe evidence already on record is
+                # wedged -- Continue cannot approve what does not exist and
+                # the model loop alone never rebuilds the plan (the exact
+                # prod e4ebd86c failure). Evaluate BEFORE the hidden-check
+                # intercept so a stranded learner's very next message (even
+                # the Continue marker itself) un-wedges on this turn: the
+                # planner service rebuilds from the session goal + chunks,
+                # and a build_plan frame lets the UI paint the plan.
+                recovered_nodes = await _maybe_recover_plan(
+                    self.conn, self.settings, session, session_id, llm
+                )
+                if recovered_nodes:
+                    yield {
+                        "type": "tool_result",
+                        "name": "build_plan",
+                        "summary": f"plan ready: {len(recovered_nodes)} nodes",
+                        "nodes": recovered_nodes,
+                    }
+
                 hidden_continue = user_text.strip() == HIDDEN_CONTINUE_PROMPT
                 if hidden_continue:
                     # R-06b: interception + check-card orchestration lives in
