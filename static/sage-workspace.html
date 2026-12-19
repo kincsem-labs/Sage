@@ -3018,7 +3018,15 @@ async function sendMessage() {
     pendingCards = [];
     // Cards are the lesson's rhythm: after prose, the interactive questions
     // render immediately below the reply. no extra Continue gate in between.
-    batches.forEach(({ items, kind }) => start_probe_batch(items, kind));
+    batches.forEach(({ items, kind }) => {
+      start_probe_batch(items, kind);
+      // D4: every question batch also lands in the artifacts rail. When the
+      // early skeleton absorbed this batch (fillQuizSkeleton) the qkey dedupe
+      // makes this a no-op; backstop-fired rounds (deterministic probe,
+      // hidden-check, final-quiz backstop - tool_result without a prior
+      // tool_call frame) get their rail entry here.
+      mountQuestionRailMirror(items, kind);
+    });
   }
   if (pending_probe_reply) {
     const reply = pending_probe_reply;
@@ -3426,7 +3434,12 @@ async function loadSession(id) {
       if (pending.length) {
         const byKind = {};
         pending.forEach(q => { (byKind[q.kind] = byKind[q.kind] || []).push(q); });
-        Object.keys(byKind).forEach(kind => start_probe_batch(byKind[kind], kind));
+        Object.keys(byKind).forEach(kind => {
+          start_probe_batch(byKind[kind], kind);
+          // D4: a fresh page load mirrors each restored batch into the rail
+          // too (qkey dedupe vs any card restoreArtifacts may add).
+          mountQuestionRailMirror(byKind[kind], kind);
+        });
       }
       // persisted answered/skipped questions render as locked result cards so a
       // refresh keeps the whole question history, not just the streamed prose.
