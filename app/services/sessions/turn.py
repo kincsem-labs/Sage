@@ -133,6 +133,14 @@ STRICT_EMPTY_REPLY = (
 # instant-killed before it can produce its (timed-out) result.
 _TOOL_MIN_BUDGET_SECONDS = 1.0
 
+# Liveness ticks while a tool call runs. Long artifact generations
+# (structured outputs behind generate_* tools) can exceed two minutes with
+# ZERO wire traffic, tripping client-side stall watchers that fire on SSE
+# silence. A {type:"progress"} frame every _PROGRESS_TICK_SECONDS keeps the
+# stream alive during exactly those waits; ADDITIVE ONLY -- existing frame
+# types are untouched, and tools finishing within one tick emit nothing.
+_PROGRESS_TICK_SECONDS = 12.0
+
 # Live auto-title: the in-turn derivation is a BOUNDED tail call. The turn
 # wall-clock budget guards the model LOOP; this guard bounds the title
 # completion so a wedged upstream can never hold a finished reply hostage.
@@ -628,9 +636,51 @@ class TurnMixin:
                                 # QA-L3b: bounded by the remaining turn budget
                                 # so a wedged nested LLM call inside a tool
                                 # cannot outlive the wall-clock budget.
-                                result = await _execute_tool_within_budget(
-                                    name, arguments, tool_ctx, turn_deadline
+                                # Liveness (T3): the awaited stretch used to
+                                # go wire-silent for the whole tool run;
+                                # artifact generations outrun client-side
+                                # stall watchers. Race the call against the
+                                # tick window instead: one additive
+                                # {type:'progress'} frame per window keeps
+                                # sse_last_event_at ticking. Same
+                                # single-future raced-with-timeout shape as
+                                # app/sse.py heartbeat (proven under 3.11);
+                                # exceptions/cancellation semantics of the
+                                # inner wait_for are unchanged.
+                                tool_task = asyncio.ensure_future(
+                                    _execute_tool_within_budget(
+                                        name, arguments, tool_ctx, turn_deadline
+                                    )
                                 )
+                                tool_wait_started = time.monotonic()
+                                try:
+                                    while True:
+                                        finished, _pending_set = await asyncio.wait(
+                                            {tool_task},
+                                            timeout=_PROGRESS_TICK_SECONDS,
+                                        )
+                                        if finished:
+                                            break
+                                        yield {
+                                            "type": "progress",
+                                            "stage": "tool",
+                                            "name": name,
+                                            "elapsed_seconds": max(
+                                                1,
+                                                round(
+                                                    time.monotonic()
+                                                    - tool_wait_started
+                                                ),
+                                            ),
+                                        }
+                                    result = tool_task.result()
+                                finally:
+                                    if not tool_task.done():
+                                        # generator closed/disconnected mid-
+                                        # tool: drive CancelledError into the
+                                        # call frame so its HTTP stream
+                                        # unwinds promptly
+                                        tool_task.cancel()
                                 if name == "record_step_actions" and not result.get(
                                     "error"
                                 ):
