@@ -2608,15 +2608,11 @@ function chipsFromActions(actions) {
   }));
 }
 function refreshChipsForPhase() {
-  // Chips are bot-driven only, nothing hardcoded by phase. Cleared after each turn
-  // until the model emits new record_step_actions.
+  // Chips are bot-driven only (chipsFromActions from record_step_actions),
+  // nothing hardcoded by phase. The old injected "Ask your own questions"
+  // chip was redundant with the composer's own "Reply to Sage..." prompt and
+  // has been removed; an empty chip row pre-first-model-action is intended.
   setQuickChips([]);
-  // "You ask the questions" entry: always available once a lesson is underway.
-  const badge = document.getElementById('phase-badge');
-  const phase = (badge?.dataset.phase || '').toLowerCase();
-  if (['probe', 'plan', 'teach', 'remediate', 'check', 'final_quiz', 'complete'].includes(phase) && sessionId) {
-    setQuickChips([{ label: 'Ask your own questions', prompt: '', action: 'ask' }]);
-  }
 }
 
 /* Completion state: swap composer for a call-to-action hub */
