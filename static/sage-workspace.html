@@ -935,6 +935,21 @@ function addTypingIndicator() {
   return d;
 }
 function removeTypingIndicator() { const el = document.getElementById('typing-indicator'); if (el) el.remove(); }
+/* D5: ONE terminal error notice per turn. Every error surface (SSE error
+   frame, watchdog, network failure) routes through here; a previous notice
+   from the SAME turn is replaced, notices from older turns stay as history.
+   Tagged so the finalize block can tell "already surfaced" from "silent". */
+let turn_epoch = 0;
+function surfaceTurnError(message, epoch) {
+  box.querySelectorAll(`.msg--turn-error[data-turn-epoch="${epoch}"]`).forEach(el => el.remove());
+  const d = document.createElement('div');
+  d.className = 'msg msg--assistant msg--turn-error';
+  d.dataset.turnEpoch = String(epoch);
+  d.innerHTML = `<div class="msg__role">Sage</div><div class="msg__bubble"><span style="color:var(--love)">${esc(message)}</span></div>`;
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+  return d;
+}
 
 function addStreamingMessage() {
   // Never allow two streaming bubbles: drop a stale one so ids stay unique and
@@ -2702,6 +2717,7 @@ async function sendMessage() {
   pendingFigures = [];         // fresh figure queue per turn
   resetLiveFigureRegistry();   // fresh skeleton boxes per turn (in-turn titles still dedupe/repaint)
   think_turn_end();            // fresh thinking-strip state per turn
+  current_turn_epoch += 1;     // D5: tag this turn's error surfaces
   live_title_seen = false;     // fresh title-frame tracking per turn
   streaming = true;
   sendBtn.style.display = 'none';
@@ -2895,15 +2911,12 @@ async function sendMessage() {
         } else if (ev.type === 'error') {
           stream_done = true;
           done_error_message = ev.message || 'Generation failed';
-          // surface provider errors in the transcript immediately instead of
-          // waiting for the finalize block (which drops them whenever prose
-          // was already streamed)
+          // D5: exactly one terminal notice per turn. The live surface goes
+          // through surfaceTurnError (tagged by turn epoch), so a later
+          // watchdog/network failure in the same turn REPLACES this notice
+          // instead of stacking a second bubble on top of it.
           sse_error_surfaced = true;
-          const err_el = document.createElement('div');
-          err_el.className = 'msg msg--assistant';
-          err_el.innerHTML = `<div class="msg__role">Sage</div><div class="msg__bubble"><span style="color:var(--love)">${esc(`Error: ${done_error_message}`)}</span></div>`;
-          box.appendChild(err_el);
-          box.scrollTop = box.scrollHeight;
+          surfaceTurnError(`Error: ${done_error_message}`, current_turn_epoch);
         }
       } catch (_) {}
     };
@@ -2937,12 +2950,18 @@ async function sendMessage() {
     was_aborted = e.name === 'AbortError';
     cancel_delta_paint();
     if (!was_aborted) {
-      // watchdog or network failure: kill the underlying fetch so the server
-      // sees the disconnect and cancels its generation instead of running on
+      // Watchdog or network failure: stop the underlying fetch so the server
+      // recognizes the disconnection and cancels generation rather than continuing.
+      // Show ONE tagged notification (replaces this turn's prior SSE error
+      // notice instead of stacking); any partial prose already streamed stays
+      // as-is above the notice.
       removeTypingIndicator();
       try { ctrl.abort(); } catch (_) {}
-      bubble = bubble_started ? bubble : addStreamingMessage();
-      bubble.innerHTML = `<div style="color:var(--love)">${esc(e.name === 'WatchdogAbort' ? 'Connection stalled. Check your network and try again.' : 'Connection error')}</div>`;
+      sse_error_surfaced = true;
+      done_error_message = e.name === 'WatchdogAbort'
+        ? 'The connection stalled. Please check your network and try again.'
+        : 'Connection error. Please try again.';
+      surfaceTurnError(done_error_message, current_turn_epoch);
     }
   }
 
@@ -2966,6 +2985,11 @@ async function sendMessage() {
     const txt = document.createTextNode(sp.textContent);
     sp.replaceWith(txt);
   });
+  // D5: exactly ONE terminal outcome per turn. Precedence: real prose wins;
+  // otherwise an error notice (already surfaced live through surfaceTurnError,
+  // tagged by epoch, so no second copy is added here); otherwise server-only
+  // turns whose cards/actions ARE the turn; otherwise - and ONLY then - the
+  // generic dead-end notice (never stacked on top of an error).
   let assistant_msg = null;
   const already_rendered = !!fullText && (bubble_started || (document.getElementById('streaming-msg') !== null));
   if (fullText) {
@@ -2975,14 +2999,22 @@ async function sendMessage() {
     fullText = dedupeQuestionText(fullText);
     assistant_msg = addMessage('assistant', fullText, { no_word_anim: already_rendered });
   } else if (was_aborted) {
-  } else if (done_error_message && !sse_error_surfaced) {
-    assistant_msg = addMessage('assistant', esc(`Error: ${done_error_message}`));
+  } else if (done_error_message) {
+    if (!sse_error_surfaced) {
+      // Defensive: an error that somehow never reached the live surface gets
+      // its single notice here. Never alongside the generic fallback below.
+      assistant_msg = addMessage('assistant', esc(`Error: ${done_error_message}`));
+    }
   } else if (pendingCards.length || pendingReviewCards.length || pendingFigures.length || (Array.isArray(done_actions) && done_actions.length) || (Array.isArray(done_web_sources) && done_web_sources.length)) {
     // server-only turns (hidden continue, tool-only probe rounds) legitimately
     // carry no prose: the cards/actions below ARE the turn, no dead-end bubble
   } else {
+    // Ghost-row guard: never append an empty assistant row (no content after
+    // markdown/strip passes). A blank reply IS a failure worth one notice.
     assistant_msg = addMessage('assistant', 'Sage could not produce a response. Please try again.');
   }
+  clearUnfilledGenSlots();          // D3/D9: drop skeletons nothing ever fed
+  think_turn_complete();            // D8: strip collapses here and nowhere else
   if (assistant_msg) {
     append_citation_chips(assistant_msg, citation_ids, meta_chunks);
     append_web_source_chips(assistant_msg, done_web_sources);
@@ -3413,7 +3445,14 @@ async function loadSession(id) {
     diagramBody.querySelectorAll('.artifact-card, .figure-wrap').forEach(el => el.remove());
     updateArtifactsCount();
     if (data.messages) data.messages.forEach(m => {
-      const el = addMessage(m.role, m.role === 'assistant' ? stripAllQuestions(m.content, data.quiz) : m.content, m.role === 'assistant' ? {no_word_anim: true} : undefined);
+      const content = m.role === 'assistant' ? stripAllQuestions(m.content, data.quiz) : m.content;
+      // Ghost-row guard: never re-render an empty assistant row. A blank
+      // message (partial write before content landed, or a strip pass that
+      // ate everything) renders as a bare "Sage" label with no bubble - the
+      // empty-role-row artifact in the report. Skip it entirely on reload;
+      // one honest notice is worth more than an empty label row.
+      if (m.role === 'assistant' && !String(content == null ? '' : content).trim()) return;
+      const el = addMessage(m.role, content, m.role === 'assistant' ? {no_word_anim: true} : undefined);
       // re-attach the turn's action chips from the persisted payload so a
       // reload keeps the Continue buttons instead of losing them
       if (m.role === 'assistant' && Array.isArray(m.actions) && m.actions.length) append_action_chips(el, m.actions);
