@@ -2052,7 +2052,17 @@ function stopStallWatch() {
 function think_sanitize(raw) {
   let t = String(raw == null ? '' : raw);
   t = t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');                       // control chars
-  t = t.replace(/<[^<>]*(?:antml|invoke|parameter|function_call|tool_call)[^<>]*>/gi, ''); // tool markup
+  /* Tool markup strip, looped to a fixpoint: one global pass can BRIDGE
+     leftover fragments into a fresh live tag (single pass over
+     "<an<antml>tml:invoke>" removes the inner span and yields
+     "<antml:invoke>"). Removals only ever shrink the string, so the loop
+     terminates once no keyword tag remains. CodeQL js/incomplete-multi-
+     character-sanitization (#25). Rendering stays textContent-only. */
+  for (;;) {
+    const before = t;
+    t = t.replace(/<[^<>]*(?:antml|invoke|parameter|function_call|tool_call)[^<>]*>/gi, ''); // tool markup
+    if (t === before) break;
+  }
   t = t.replace(/\{[^{}\n]*\}/g, m => (/"/.test(m) && /\w+"\s*:/.test(m)) ? '\u2026' : m); // inline json-ish
   t = t.replace(/"[A-Za-z0-9_\-]+"\s*:\s*(?:"[^"]{0,200}"|[-\w.]+)/g, '\u2026');          // loose key:value pairs
   t = t.replace(/[A-Za-z0-9+/]{60,}={0,2}/g, '\u2026');                                    // base64-ish blobs
