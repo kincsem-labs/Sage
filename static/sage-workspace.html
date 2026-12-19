@@ -541,18 +541,23 @@ let streamCtrl = null;
 let queued_sends = [];
 let inflight_text = '';
 let sse_last_event_at = 0;
+/* D5: one terminal error notice per turn. Bumped at every sendMessage so a
+   live error surface from THIS turn can be found (and replaced) by any later
+   failure path in the same turn; older turns' notices stay as history. */
+let current_turn_epoch = 0;
 let stall_timer = null;
 let stall_announced = false;
 let stall_prev_status = '';
 const STALL_ANNOUNCE_S = 90;          // announce threshold, unchanged per contract R4
-/* Thinking subtext strip state (per turn; view layer only, never persisted) */
-const THINK_SILENCE_EXPAND_MS = 20000;  // auto-expand after this much thinking silence
-const THINK_LEN_EXPAND = 400;           // …or once this much reasoning has accumulated
+/* Thinking subtext strip state (per turn; view layer only, never persisted).
+   D8 lifecycle contract: expand IMMEDIATELY on the first thinking frame,
+   release whole sentences/lines one per beat while frames arrive, stay
+   EXPANDED for the whole turn, collapse ONLY at turn completion. */
+const THINK_BEAT_MS = 320;              // ~1 sentence release cadence
+const THINK_MAX_SENTENCE = 240;         // no-boundary run longer than this force-cuts at a space
 const THINK_TAIL_CHARS = 600;           // visible window: last N sanitized chars
 const THINK_RAW_CAP = 4000;             // bound memory on very long reasoning streams
-let think_strip = null;                 // { root, body, toggle, raw, expanded, user_set, last_release_at }
-let think_last_at = 0;
-let think_timer = null;
+let think_strip = null;                 // { root, body, toggle, raw, expanded, user_set }
 let think_pending = '';                 // unreleased buffered reasoning deltas
 let think_flush_timer = null;           // sentence-release pump
 let artifacts = [];
@@ -1843,17 +1848,20 @@ function stopStallWatch() {
    strip so a long-thinking turn shows progress instead of a frozen-looking
    pill. Pure view layer: nothing is persisted and no other wire handling
    changes. Reasoning text is untrusted: it is rendered via textContent ONLY
-   (never innerHTML — XSS gate), raw JSON/tool-internals are stripped, and
+   (never innerHTML, XSS gate), raw JSON/tool-internals are stripped, and
    the visible window is tail-capped.
-   Collapsed by default; auto-expands on ~20s of thinking silence or >400
-   accumulated chars; collapses again when the answer starts streaming.
-   Sentence buffering (2026-12): reasoning tokens arrive raggedly; flushing
-   every frame jitters the strip. Deltas are buffered and released whole
-   sentences/lines at a bounded pace (THINK_RELEASE_CPS), remainder flushed
-   on done/turn-end. Sanitization is unchanged. */
-const THINK_RELEASE_CPS = 60;          // max release rate, chars/sec
-const THINK_FLUSH_MS = 80;             // release timer tick
-const THINK_FORCE_CUT = 240;           // no-boundary run longer than this cuts at last space
+   D8 LIFECYCLE CONTRACT:
+   - expands IMMEDIATELY on the first thinking frame (unless the learner
+     manually toggled it this turn);
+   - body releases ONE whole sentence/line per THINK_BEAT_MS beat: reasoning
+     tokens arrive raggedly, so deltas buffer and flush at sentence
+     boundaries (never a whole-chunk dump, never raw per-frame jitter); a
+     boundary-less run force-cuts at the last space past THINK_MAX_SENTENCE;
+   - stays EXPANDED for the entire turn (answer streaming included);
+   - collapses ONLY at turn completion (the strip node then leaves with the
+     turn wrapper); nothing persists, so a reload/replayed turn renders the
+     final message state with no strip and no re-animation.
+   Sanitization is unchanged. */
 function think_sanitize(raw) {
   let t = String(raw == null ? '' : raw);
   t = t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');                       // control chars
@@ -1906,7 +1914,7 @@ function think_set_expanded(on) {
 function think_auto_expand() {
   if (!think_strip || think_strip.user_set || think_strip.expanded) return;
   think_set_expanded(true);
-  think_strip.root.classList.add('auto');    // gold tint marks auto-expansion
+  think_strip.root.classList.add('auto');    // gold tint marks system-opened panel
 }
 function think_ensure() {
   if (think_strip) return think_strip;
@@ -1919,10 +1927,9 @@ function think_note(delta) {
   if (!piece) return;
   const s = think_ensure();
   if (!s.root.isConnected) think_mount();    // typing indicator was recycled mid-turn
-  think_pending += piece;                   // buffer raw deltas; released per-sentence below
-  think_last_at = Date.now();               // silence clock tracks INBOUND frames, not releases
-  if (!think_flush_timer) think_flush_timer = setInterval(() => think_release(false), THINK_FLUSH_MS);
-  if (!think_timer) think_timer = setInterval(think_tick, 2000);
+  if (!s.expanded) think_auto_expand();     // D8: expanded on the FIRST reasoning frame
+  think_pending += piece;                   // buffer raw deltas; one sentence per beat below
+  if (!think_flush_timer) think_flush_timer = setInterval(() => think_release(false), THINK_BEAT_MS);
 }
 /* First line/sentence boundary in str: exclusive end index of the FIRST
    boundary at or before max, or -1. Boundaries: a newline, or sentence-
@@ -1941,67 +1948,63 @@ function think_find_cut(str, max) {
   }
   return -1;
 }
-/* Release whole sentences/lines from the buffer at a bounded pace. The
-   release clock advances ONLY when something actually releases, so waiting
-   for a sentence boundary does not burn budget. An unfinished sentence is
-   held until one completes; a pathological run without any boundary
-   force-cuts at the last space past THINK_FORCE_CUT chars. Turn end calls
-   think_release(true) to flush the remainder. */
+/* Release whole sentences/lines from the buffer, ONE per pump beat: each
+   interval tick hands over at most a single sentence/line so a multi-sentence
+   burst visibly grows one sentence at a time instead of dumping the chunk.
+   An unfinished sentence stays held until one completes; a run with no
+   boundary at all force-cuts at the last space past THINK_MAX_SENTENCE chars.
+   think_release(true) flushes the remainder and stops the pump. */
 function think_release(final) {
   if (!think_strip) return;
   const s = think_strip;
-  if (!think_pending) return;
-  const now = Date.now();
-  if (!s.last_release_at) { s.last_release_at = now; return; }
-  let limit = Infinity;
-  if (!final) {
-    limit = Math.round(((now - s.last_release_at) / 1000) * THINK_RELEASE_CPS);
-    if (limit < 8) return;                  // below readable granularity this tick
+  if (!think_pending) { if (final) think_stop_flush(); return; }
+  let cut;
+  if (final) {
+    cut = think_pending.length;
+  } else {
+    cut = think_find_cut(think_pending, Infinity);
+    if (cut < 0 && think_pending.length >= THINK_MAX_SENTENCE) {
+      const sp = think_pending.lastIndexOf(' ');
+      cut = sp > 0 ? sp + 1 : -1;
+    }
   }
-  let cut = final ? think_pending.length : think_find_cut(think_pending, limit);
-  if (cut < 0 && !final && think_pending.length >= THINK_FORCE_CUT) {
-    const sp = think_pending.lastIndexOf(' ', limit);
-    cut = sp > 0 ? sp + 1 : -1;
-  }
-  if (cut <= 0) return;                     // no releasable boundary yet; clock holds
-  s.last_release_at = now;
+  if (cut <= 0) return;                     // no releasable boundary yet
   const chunk = think_pending.slice(0, cut);
   think_pending = think_pending.slice(cut);
   s.raw = (s.raw || '') + chunk;
   if (s.raw.length > THINK_RAW_CAP) s.raw = s.raw.slice(-THINK_RAW_CAP);
   s.body.textContent = think_sanitize(s.raw);   // textContent only: no HTML injection
   try { s.body.scrollTop = s.body.scrollHeight; } catch (e) {}
-  if (s.raw.length >= THINK_LEN_EXPAND) think_auto_expand();
   if (final) { think_stop_flush(); think_pending = ''; }
 }
-function think_tick() {
-  if (!think_strip) { think_stop_timer(); return; }
-  if (Date.now() - think_last_at >= THINK_SILENCE_EXPAND_MS) think_auto_expand();
-}
-function think_stop_timer() { if (think_timer) { clearInterval(think_timer); think_timer = null; } }
 function think_stop_flush() { if (think_flush_timer) { clearInterval(think_flush_timer); think_flush_timer = null; } }
-/* Answer streaming began: flush any held reasoning tail, park the strip above
-   the bubble (it died with the typing indicator if it lived there), and
-   collapse it again. */
+/* Answer streaming began: flush any held reasoning tail (nothing stays
+   buffered past the thought phase), park the strip above the bubble (it died
+   with the typing indicator if it lived there), and STAY EXPANDED. D8: the
+   strip remains open through answer streaming; only turn completion closes
+   it. A manual toggle by the learner still wins at any point. */
 function think_answer_started() {
-  think_stop_timer();
-  if (think_pending) think_release(true); else think_stop_flush();
+  think_release(true);                      // flush tail; stops the pump
   if (!think_strip) return;
   const sm = document.getElementById('streaming-msg');
   const b = sm && sm.querySelector('#streaming-bubble');
   if (sm && b && think_strip.root.parentNode !== sm) sm.insertBefore(think_strip.root, b);
+}
+/* Turn completion: the strip's one and only collapse point. Flush anything
+   still buffered, then close the panel. Nothing about the strip persists, so
+   a reload or a replayed turn renders the final message state with no strip
+   and no re-animation. */
+function think_turn_complete() {
+  think_release(true);
+  if (!think_strip) return;
   think_set_expanded(false);
-  think_strip.root.classList.remove('auto');
 }
 function think_turn_end() {
-  // Turn boundary: stop both pumps, drop any unreleased tail (a fresh turn
-  // rebuilds the strip from scratch), reset buffer state.
-  think_stop_timer();
+  // Fresh-turn boundary: stop the pump, drop any unreleased tail (a fresh
+  // turn rebuilds the strip from scratch), reset buffer state.
   think_stop_flush();
-  if (think_pending && think_strip) think_release(true);
   think_pending = '';
   think_strip = null;
-  think_last_at = 0;
 }
 
 function label_for_chunk(chunk_id, chunks) {
