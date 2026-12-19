@@ -193,8 +193,14 @@ def test_init_migrates_v1_db_to_v2(settings):
         assert version == SCHEMA_VERSION
         # pinned: PERF-08 raised this 5 -> 6 so every pre-gate database takes
         # exactly one full sweep (picking up deferred #40/#47 schema changes)
-        # before the boot fast path applies.
-        assert version == 6
+        # before the boot fast path applies. The generated_outputs bump to 7
+        # rides the same single-sweep contract.
+        assert version >= 7
+        tables = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "generated_outputs" in tables
         files_cols = {r["name"] for r in conn.execute("PRAGMA table_info(files)")}
         for name in ("paired_file_id", "subject", "source_path"):
             assert name in files_cols

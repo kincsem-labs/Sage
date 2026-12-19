@@ -49,6 +49,9 @@ from app.services.titles import (
 # R-06b: lesson-phase orchestration (hidden check / final quiz / fresh phase)
 # lives in app.services.progression now; turn delegates at three call sites.
 from app.services.progression import (
+    maybe_recover_plan as _maybe_recover_plan,
+)
+from app.services.progression import (
     current_phase as _current_phase_impl,
 )
 from app.services.progression import (
@@ -129,6 +132,14 @@ STRICT_EMPTY_REPLY = (
 # already spent, so a tool that starts right at the boundary is not
 # instant-killed before it can produce its (timed-out) result.
 _TOOL_MIN_BUDGET_SECONDS = 1.0
+
+# Liveness ticks while a tool call runs. Long artifact generations
+# (structured outputs behind generate_* tools) can exceed two minutes with
+# ZERO wire traffic, tripping client-side stall watchers that fire on SSE
+# silence. A {type:"progress"} frame every _PROGRESS_TICK_SECONDS keeps the
+# stream alive during exactly those waits; ADDITIVE ONLY -- existing frame
+# types are untouched, and tools finishing within one tick emit nothing.
+_PROGRESS_TICK_SECONDS = 12.0
 
 # Live auto-title: the in-turn derivation is a BOUNDED tail call. The turn
 # wall-clock budget guards the model LOOP; this guard bounds the title
@@ -364,6 +375,27 @@ class TurnMixin:
                 # teaches in the answer turn's prose); wrong -> remediate and
                 # the model re-teaches. the server, never the model, owns
                 # advancement, so advance_lesson is not even a tool anymore.
+                # Phase-recovery gate (dead-end repair): a session whose
+                # phase implies a plan ('plan'/'teach') yet carries ZERO
+                # plan nodes with graded probe evidence already on record is
+                # wedged -- Continue cannot approve what does not exist and
+                # the model loop alone never rebuilds the plan (the exact
+                # prod e4ebd86c failure). Evaluate BEFORE the hidden-check
+                # intercept so a stranded learner's very next message (even
+                # the Continue marker itself) un-wedges on this turn: the
+                # planner service rebuilds from the session goal + chunks,
+                # and a build_plan frame lets the UI paint the plan.
+                recovered_nodes = await _maybe_recover_plan(
+                    self.conn, self.settings, session, session_id, llm
+                )
+                if recovered_nodes:
+                    yield {
+                        "type": "tool_result",
+                        "name": "build_plan",
+                        "summary": f"plan ready: {len(recovered_nodes)} nodes",
+                        "nodes": recovered_nodes,
+                    }
+
                 hidden_continue = user_text.strip() == HIDDEN_CONTINUE_PROMPT
                 if hidden_continue:
                     # R-06b: interception + check-card orchestration lives in
@@ -604,9 +636,51 @@ class TurnMixin:
                                 # QA-L3b: bounded by the remaining turn budget
                                 # so a wedged nested LLM call inside a tool
                                 # cannot outlive the wall-clock budget.
-                                result = await _execute_tool_within_budget(
-                                    name, arguments, tool_ctx, turn_deadline
+                                # Liveness (T3): the awaited stretch used to
+                                # go wire-silent for the whole tool run;
+                                # artifact generations outrun client-side
+                                # stall watchers. Race the call against the
+                                # tick window instead: one additive
+                                # {type:'progress'} frame per window keeps
+                                # sse_last_event_at ticking. Same
+                                # single-future raced-with-timeout shape as
+                                # app/sse.py heartbeat (proven under 3.11);
+                                # exceptions/cancellation semantics of the
+                                # inner wait_for are unchanged.
+                                tool_task = asyncio.ensure_future(
+                                    _execute_tool_within_budget(
+                                        name, arguments, tool_ctx, turn_deadline
+                                    )
                                 )
+                                tool_wait_started = time.monotonic()
+                                try:
+                                    while True:
+                                        finished, _pending_set = await asyncio.wait(
+                                            {tool_task},
+                                            timeout=_PROGRESS_TICK_SECONDS,
+                                        )
+                                        if finished:
+                                            break
+                                        yield {
+                                            "type": "progress",
+                                            "stage": "tool",
+                                            "name": name,
+                                            "elapsed_seconds": max(
+                                                1,
+                                                round(
+                                                    time.monotonic()
+                                                    - tool_wait_started
+                                                ),
+                                            ),
+                                        }
+                                    result = tool_task.result()
+                                finally:
+                                    if not tool_task.done():
+                                        # generator closed/disconnected mid-
+                                        # tool: drive CancelledError into the
+                                        # call frame so its HTTP stream
+                                        # unwinds promptly
+                                        tool_task.cancel()
                                 if name == "record_step_actions" and not result.get(
                                     "error"
                                 ):
