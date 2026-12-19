@@ -65,6 +65,11 @@ def _corpus_fingerprint(chunks: list[dict]) -> str:
 # so a LIVE turn's placeholder marker is never swept underneath it. Rows
 # younger than this stay untouched; anything older is garbage no retry flow
 # can claim (persist_partial_content only ever writes NON-empty text).
+# Liveness era: turn.py's budget is now liveness-aware, so a legitimately
+# ACTIVE turn may run past this grace window. Those turns protect their
+# marker with a heartbeat (TurnMixin._heartbeat_partial_marker, fired on
+# every tool-progress tick): the sweep measures the marker's LAST touch, so
+# a live turn's row ages out only after real silence, never mid-work.
 GHOST_SWEEP_GRACE_SECONDS = 900.0
 
 
@@ -611,6 +616,26 @@ class SessionService(TurnMixin):
             "UPDATE messages SET content = ?, created_at = ? "
             "WHERE session_id = ? AND client_msg_id = ? AND partial = 1",
             (content, now, session_id, client_msg_id),
+        )
+        self.conn.commit()
+
+    def touch_partial_marker(self, session_id: str, client_msg_id: str) -> None:
+        """Refresh a LIVE turn's blank marker row so the QA-L2 sweep spares it.
+
+        Liveness era: turn.py's budget is liveness-aware, so a legitimately
+        ACTIVE turn may outlive GHOST_SWEEP_GRACE_SECONDS. The sweep keys on
+        created_at age, so this touch re-stamps the marker whenever the turn
+        demonstrates activity; a truly dead (crashed) turn stops being
+        touched and ages out exactly as before. Predicate matches the sweep
+        ('' content, partial=1) so finalized rows and rows holding real
+        partial text are NEVER modified here, even if called late.
+        """
+        now = utc_now()
+        self.conn.execute(
+            "UPDATE messages SET created_at = ? "
+            "WHERE session_id = ? AND client_msg_id = ? AND role = 'assistant' "
+            "AND partial = 1 AND TRIM(content) = ''",
+            (now, session_id, client_msg_id),
         )
         self.conn.commit()
 

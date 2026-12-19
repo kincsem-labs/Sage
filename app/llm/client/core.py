@@ -114,6 +114,20 @@ def _retry_backoff_seconds(retry_index: int) -> float:
     )
 
 
+def _empty_retry_budget(config: Any) -> int:
+    """Effective attempt gate for the transient empty-completion class (M3).
+
+    Widening-only: ``max(max_retries, empty_response_max_retries)``. A
+    dedicated field below the transport budget (or unset/0 on direct
+    dataclass construction) collapses to ``max_retries``, preserving the
+    historical shared-budget semantics byte-for-byte for every caller that
+    predates the field.
+    """
+    base = int(getattr(config, "max_retries", 3) or 0)
+    dedicated = int(getattr(config, "empty_response_max_retries", 0) or 0)
+    return max(base, dedicated)
+
+
 async def _sleep_retry_backoff(retry_index: int) -> None:
     """Sleep the jittered backoff gap before burning a retry.
 
@@ -343,7 +357,20 @@ class SageOllamaClient(LLMClient):
         last_error: Exception | None = None
         yielded_any_content = False
         silent_empty_done = False
-        for _ in range(self.config.max_retries):
+        # M3 transient-empty resilience: the silent-empty class gets a
+        # DEDICATED, larger attempt gate (Settings.empty_response_max_retries,
+        # default 6 > transport default 3) because limit-suite run 21 measured
+        # provider empties as recurring external flakiness -- a legit grading
+        # turn must not die on one flake. EVERY OTHER failure class keeps the
+        # original ``max_retries`` budget via explicit exhaustion guards below:
+        # the old code leaned on natural range termination, which a widened
+        # cap would silently stretch into grinding wedged upstreams (F7's
+        # whole point). With the dedicated field unset/0 the gate collapses to
+        # max_retries: byte-identical pre-M3 semantics for every existing
+        # caller. Backoff stays indexed by the attempt number, so pure-class
+        # runs pace exactly as before.
+        _empty_gate = _empty_retry_budget(self.config)
+        for _ in range(_empty_gate):
             if yielded_any_content:
                 # a retry after partial text means the consumer has already
                 # seen attempt 1's deltas; flag them invalid so buffers clear
@@ -352,6 +379,11 @@ class SageOllamaClient(LLMClient):
                     reset=True,
                     finish_reason=None,
                 )
+                # The invalidation fired: forget the stale content so a run
+                # of consecutive silent retries does NOT repeat the reset
+                # frame every round (one invalidation, one reset). Fresh
+                # content later re-arms the flag and earns its own reset.
+                yielded_any_content = False
             try:
                 attempt_yielded = False
                 attempt_done_seen = False
@@ -384,7 +416,9 @@ class SageOllamaClient(LLMClient):
                     # retries while any remain; when earlier attempts already
                     # streamed partial text, the loop top emits the reset
                     # marker so consumer buffers clear before the fresh try.
-                    if _ < self.config.max_retries - 1:
+                    # GATE: the dedicated empty-class budget (M3) -- >= the
+                    # transport budget always, wider when configured.
+                    if _ < _empty_gate - 1:
                         last_error = ProviderError(
                             "upstream",
                             "The model returned an empty response. Retrying.",
@@ -434,11 +468,21 @@ class SageOllamaClient(LLMClient):
                 if exc.feature not in attempt.disabled_features():
                     attempt = attempt.without(exc.feature)
                     last_error = exc
+                    # M3 scoping: downgrades stay on the ORIGINAL budget;
+                    # only the silent-empty class draws on the wide gate.
+                    if _ >= self.config.max_retries - 1:
+                        break
                     continue
                 last_error = exc
+                if _ >= self.config.max_retries - 1:
+                    break
             except ProviderError as exc:
                 # a stalled/aborted stream is retryable: try the next attempt
+                # (original budget -- explicit exhaustion guard replaces the
+                # natural range termination the wide cap removed)
                 last_error = exc
+                if _ >= self.config.max_retries - 1:
+                    break
                 continue
             except ResponseError as exc:
                 self._log_upstream_failure(
@@ -452,9 +496,13 @@ class SageOllamaClient(LLMClient):
                 if feature is not None and feature not in attempt.disabled_features():
                     attempt = attempt.without(feature)
                     last_error = exc
+                    if _ >= self.config.max_retries - 1:
+                        break
                     continue
                 if exc.status_code in RETRYABLE_STATUS_CODES:
                     last_error = exc
+                    if _ >= self.config.max_retries - 1:
+                        break
                     continue
                 last_error = exc
                 break
@@ -477,7 +525,9 @@ class SageOllamaClient(LLMClient):
                     # failure must not pad with a pointless sleep. Retry
                     # accounting (attempts burned, terminal chunk) unchanged.
                     await _sleep_retry_backoff(_)
-                continue
+                    continue
+                # original budget spent: fall through to the terminal chunk
+                break
         if last_error is not None:
             # terminal chunk is the user-facing boundary: only classified,
             # stable messages travel onward (stream_chat -> turn.py -> SSE).

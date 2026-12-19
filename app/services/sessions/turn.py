@@ -90,17 +90,30 @@ HIDDEN_CONTINUE_PROMPT = CONTINUE_MARKER
 
 _MAX_TOOL_ITERATIONS = 6
 
-# F7 wall-clock bound on a single turn. _MAX_TOOL_ITERATIONS caps HOW MANY
-# tool loops may run, but nothing capped how LONG they could take: with the
-# client's transport retries stacking underneath, a wedged upstream burned
-# minutes per turn while the UI showed nothing. Budget is measured from the
-# moment generation starts and checked BETWEEN tool-loop iterations only --
-# an in-flight streaming completion always finishes its current attempt
-# first. On overrun the turn stops iterating and ends through the EXISTING
-# terminal-signal path (#45): raising ProviderError rides the same
-# except-handler -> _error_event -> visible SSE error chunk as any other
-# provider failure, so the frontend gains no new event shape. A dedicated
-# 'budget' status event is DEFERRED to a wave where the frontend may change.
+# F7 wall-clock bound on a single turn, AMENDED to be liveness-aware.
+# _MAX_TOOL_ITERATIONS caps HOW MANY tool loops may run, but nothing capped
+# how LONG they could take: with the client's transport retries stacking
+# underneath, a wedged upstream burned minutes per turn while the UI showed
+# nothing. The original F7 remedy measured a FLAT budget from generation
+# start -- which killed LEGITIMATE long generations with a false 'took too
+# long' timeout while the provider was actively emitting (figure generation
+# runs 180-230s; a full teach turn with prose + figure + retries exceeds
+# 300s). The bound now measures PROVIDER SILENCE, not elapsed work:
+#   - while stream items arrive, progress frames ride the wire, or tools
+#     return results, the deadline EXTENDS (liveness tracked below);
+#   - the between-iteration gate fires only on silence beyond the
+#     idle-watchdog window -- reusing the SAME stall semantics
+#     _iter_stream_items enforces per read, not a second flat wall clock;
+#   - with the app-side watchdog DISABLED (stream_idle_timeout <= 0) the
+#     flat budget remains as the silence backstop, preserving the QA-L3b/F7
+#     anti-grind guarantee for those deployments.
+# Checked BETWEEN tool-loop iterations only -- an in-flight streaming
+# completion always finishes its current attempt first. On overrun the turn
+# ends through the EXISTING terminal-signal path (#45): raising
+# ProviderError rides the same except-handler -> _error_event -> visible SSE
+# error chunk as any other provider failure, so the frontend gains no new
+# event shape. A dedicated 'budget' status event is DEFERRED to a wave where
+# the frontend may change.
 _TURN_WALL_CLOCK_BUDGET_SECONDS = 300.0
 _TURN_BUDGET_MESSAGE = (
     "This reply took too long to generate. Please try again."
@@ -132,6 +145,15 @@ STRICT_EMPTY_REPLY = (
 # already spent, so a tool that starts right at the boundary is not
 # instant-killed before it can produce its (timed-out) result.
 _TOOL_MIN_BUDGET_SECONDS = 1.0
+
+# Liveness-era companion to GHOST_SWEEP_GRACE_SECONDS (session.py): a turn
+# whose liveness deadline keeps EXTENDING may legitimately outlive the 900s
+# ghost-sweep grace, and the sweep keys on the marker row's created_at age.
+# A throttled touch_partial_marker() re-stamps the blank placeholder whenever
+# the turn demonstrates activity, so load-time sweeps only ever age out
+# markers of TRULY dead turns. The interval sits far below the grace window;
+# monotonic-gated, so normal short turns perform zero extra writes.
+_MARKER_TOUCH_INTERVAL_SECONDS = 60.0
 
 # Liveness ticks while a tool call runs. Long artifact generations
 # (structured outputs behind generate_* tools) can exceed two minutes with
@@ -336,13 +358,41 @@ class TurnMixin:
                     return
 
             cancel_event = llm.begin_inflight(session_id)
-            # F7: wall-clock start of THIS turn's generation work. Checked
-            # between tool-loop iterations below (never mid-stream). QA-L3b
-            # additionally bounds IN-LOOP tool calls against the same budget,
-            # since nested LLM calls inside a tool run outside the stream
-            # watchdog's scope entirely.
+            # Amended F7: liveness stamp -- the newest moment the provider
+            # demonstrably did work (any stream item, any progress frame, any
+            # tool result). The between-iteration budget gate below measures
+            # PROVIDER SILENCE against this stamp, never raw elapsed turn
+            # time -- a working generation is never killed mid-flight. QA-L3b
+            # additionally bounds IN-LOOP tool calls (nested LLM calls inside
+            # a tool run outside the stream watchdog's scope entirely) with a
+            # FRESH budget window per call, so a legit 180-230s figure
+            # generation is never cut short by a partly-spent turn budget.
             turn_started_at = time.monotonic()
-            turn_deadline = turn_started_at + _TURN_WALL_CLOCK_BUDGET_SECONDS
+            liveness = {"last_activity_at": turn_started_at}
+            # Throttled ghost-sweep heartbeat state (see
+            # _MARKER_TOUCH_INTERVAL_SECONDS): the blank partial marker row
+            # stays untouched while a turn generates, so a turn whose
+            # liveness deadline keeps extending past GHOST_SWEEP_GRACE_SECONDS
+            # needs periodic touches or a reload-time sweep could treat its
+            # LIVE marker as an orphan.
+            marker_touched_at = {"at": turn_started_at}
+
+            def _touch_marker_if_stale() -> None:
+                now = time.monotonic()
+                if now - marker_touched_at["at"] < _MARKER_TOUCH_INTERVAL_SECONDS:
+                    return
+                marker_touched_at["at"] = now
+                try:
+                    self.touch_partial_marker(session_id, client_msg_id)
+                except Exception:
+                    # a failed bookkeeping touch must never break the turn;
+                    # worst case the pre-liveness sweep behavior returns
+                    logging.getLogger(__name__).debug(
+                        "partial-marker touch skipped for session %s",
+                        session_id,
+                        exc_info=True,
+                    )
+
             buffer: list[str] = []
             # True once ANY non-empty delta frame rode the wire this turn.
             # buffered_text is the fallback channel for turns that delivered
@@ -516,20 +566,34 @@ class TurnMixin:
 
                 ran_tool = False
                 for _ in range(_MAX_TOOL_ITERATIONS):
-                    # F7 wall-clock gate, BETWEEN iterations only: a wedged
-                    # upstream plus stacked retries must not burn the whole
-                    # budget into further attempts. Ends the turn through the
-                    # EXISTING terminal-signal path (ProviderError -> below's
-                    # except handler -> visible SSE error event); no new
-                    # frontend event, nothing invented.
+                    # F7 wall-clock gate (liveness-aware), BETWEEN iterations
+                    # only: a wedged upstream plus stacked retries must not
+                    # burn the whole budget into further attempts -- but a
+                    # PROVIDER THAT IS DEMONSTRABLY ALIVE must never be
+                    # killed with a false 'took too long'. The gate measures
+                    # SILENCE since the last observed activity (stream item /
+                    # progress frame / tool result) against the idle-watchdog
+                    # window when one is configured -- the SAME stall
+                    # semantics _iter_stream_items enforces per read, reused
+                    # instead of a second flat wall clock. With the app-side
+                    # watchdog disabled (stream_idle_timeout <= 0), the flat
+                    # budget remains as the anti-grind backstop. Ends the
+                    # turn through the EXISTING terminal-signal path
+                    # (ProviderError -> below's except handler -> visible SSE
+                    # error event); no new frontend event, nothing invented.
+                    _now = time.monotonic()
+                    if idle_seconds > 0:
+                        _silence_window = idle_seconds
+                    else:
+                        _silence_window = _TURN_WALL_CLOCK_BUDGET_SECONDS
                     if (
                         _ > 0
-                        and time.monotonic() - turn_started_at
-                        >= _TURN_WALL_CLOCK_BUDGET_SECONDS
+                        and _now - liveness["last_activity_at"]
+                        >= _silence_window
                     ):
                         logging.getLogger(__name__).warning(
-                            "turn wall-clock budget (%ss) exceeded for session %s; ending turn",
-                            _TURN_WALL_CLOCK_BUDGET_SECONDS,
+                            "turn liveness budget: %ss of provider silence for session %s; ending turn",
+                            round(_now - liveness["last_activity_at"], 1),
                             session_id,
                         )
                         raise ProviderError("timeout", _TURN_BUDGET_MESSAGE)
@@ -546,6 +610,14 @@ class TurnMixin:
                     async for item in _iter_stream_items(
                         stream, idle_seconds, cancel_event
                     ):
+                        # Any item off the provider stream is liveness proof:
+                        # refresh the stamp so the between-iteration gate
+                        # can never mistake a WORKING generation for a
+                        # stalled one (amended F7 -- elapsed turn time is
+                        # irrelevant here; only silence counts). Same point
+                        # doubles as the throttled ghost-sweep heartbeat.
+                        liveness["last_activity_at"] = time.monotonic()
+                        _touch_marker_if_stale()
                         if await is_disconnected():
                             llm.cancel_inflight(session_id)
                             raise GenerationCancelled(
@@ -633,9 +705,21 @@ class TurnMixin:
                                     "actions": [],
                                 }
                             else:
-                                # QA-L3b: bounded by the remaining turn budget
-                                # so a wedged nested LLM call inside a tool
-                                # cannot outlive the wall-clock budget.
+                                # QA-L3b, amended for liveness: bounded by a
+                                # FRESH full-budget window measured from THIS
+                                # call's start, so a wedged nested LLM call
+                                # inside a tool still dies within the budget
+                                # through the existing {"error": "timeout"}
+                                # tool-result shape -- but a legitimate
+                                # 180-230s figure generation that starts late
+                                # in a long turn is no longer guillotined by
+                                # a partly-spent SHARED deadline (the second
+                                # false-timeout path behind the old flat
+                                # gate). Bound remains finite per call:
+                                # _MAX_TOOL_ITERATIONS x budget worst case,
+                                # and the between-iteration silence gate plus
+                                # _iter_stream_items cap genuinely dead
+                                # upstreams well before that.
                                 # Liveness (T3): the awaited stretch used to
                                 # go wire-silent for the whole tool run;
                                 # artifact generations outrun client-side
@@ -649,7 +733,11 @@ class TurnMixin:
                                 # inner wait_for are unchanged.
                                 tool_task = asyncio.ensure_future(
                                     _execute_tool_within_budget(
-                                        name, arguments, tool_ctx, turn_deadline
+                                        name,
+                                        arguments,
+                                        tool_ctx,
+                                        time.monotonic()
+                                        + _TURN_WALL_CLOCK_BUDGET_SECONDS,
                                     )
                                 )
                                 tool_wait_started = time.monotonic()
@@ -661,6 +749,19 @@ class TurnMixin:
                                         )
                                         if finished:
                                             break
+                                        # A progress frame IS liveness proof
+                                        # (amended F7): the tool is still
+                                        # working, so the between-iteration
+                                        # silence gate must not mistake this
+                                        # stretch for a dead provider. This
+                                        # is the exact Brent failure shape:
+                                        # a 200s figure generation emits NO
+                                        # stream items while it runs -- only
+                                        # these frames show the turn alive.
+                                        liveness["last_activity_at"] = (
+                                            time.monotonic()
+                                        )
+                                        _touch_marker_if_stale()
                                         yield {
                                             "type": "progress",
                                             "stage": "tool",
@@ -674,6 +775,14 @@ class TurnMixin:
                                             ),
                                         }
                                     result = tool_task.result()
+                                    # the tool's result landing is liveness
+                                    # proof too: refresh the stamp so a long
+                                    # but SUCCESSFUL tool never leaves the
+                                    # next iteration's gate measuring silence
+                                    # from before the tool started.
+                                    liveness["last_activity_at"] = (
+                                        time.monotonic()
+                                    )
                                 finally:
                                     if not tool_task.done():
                                         # generator closed/disconnected mid-
