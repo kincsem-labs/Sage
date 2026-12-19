@@ -1096,7 +1096,26 @@ function sanitizeFigureHtml(html) {
    Mount-first pattern: a sized box with a shimmer skeleton reserves space
    immediately; paint(html) fills it behind a short fade INSIDE the same
    box. Later paints for the same figure replace content in place (no
-   resize-jump of surrounding layout, no stacked duplicate cards). */
+   resize-jump of surrounding layout, no stacked duplicate cards).
+
+   R5 CSS ISOLATION: the content container is a SHADOW ROOT. Untrusted
+   artifact markup (model-generated html/svg incl. inline <style> blocks)
+   attaches inside it, so its selectors/styles physically cannot reach the
+   host document — a hostile artifact can no longer break page chrome.
+   Inherited properties (font/color) still cross the boundary normally;
+   a tiny scoped stylesheet inside the root restores responsive sizing. */
+const FIG_SHADOW_CSS = [
+  ':host{display:block;width:100%}',
+  'svg{max-width:100%;height:auto;display:block;margin:0 auto}',
+  'img{max-width:100%;height:auto}',
+  '*{box-sizing:border-box}',
+].join('\n');
+function attachFigureShadow(host) {
+  // Shadow DOM is supported everywhere this workspace runs; the try/catch is
+  // pure defense so an exotic engine degrades to a plain container instead
+  // of throwing mid-render.
+  try { return host.attachShadow({ mode: 'open' }); } catch (e) { return null; }
+}
 function makeLiveFigureBox(minHeightPx) {
   const box = document.createElement('div');
   box.className = 'artifact-figure-box';
@@ -1109,11 +1128,24 @@ function makeLiveFigureBox(minHeightPx) {
   const content = document.createElement('div');
   content.className = 'fig-content';
   box.appendChild(content);
+  const shadow = attachFigureShadow(content);
   let painted = false;
   return {
     box,
+    /* Returns the scope (shadow root when available, else the plain
+       container) that callers should query/mutate for post-processing. */
     paint(html) {
-      content.innerHTML = html || '';
+      const scope = shadow || content;
+      scope.innerHTML = '';
+      if (shadow) {
+        const css = document.createElement('style');
+        css.textContent = FIG_SHADOW_CSS;
+        shadow.appendChild(css);
+      }
+      const holder = document.createElement('div');
+      holder.className = 'fig-inner';
+      holder.innerHTML = html || '';
+      scope.appendChild(holder);
       if (!painted) {
         painted = true;
         // double-rAF: skeleton gets one committed frame, then content fades
@@ -1123,7 +1155,7 @@ function makeLiveFigureBox(minHeightPx) {
           box.classList.add('fig-ready');
         }));
       }
-      return content;
+      return holder;
     },
     get ready() { return painted; },
   };
