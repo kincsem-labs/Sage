@@ -691,7 +691,7 @@ document.getElementById('rail-btn')?.addEventListener('click', () => {
   const panel = document.getElementById('diagramPanel');
   const closing = !panel.classList.contains('closed');
   if (closing) { closeArtifactsRail(); panel.dataset.userClosed = '1'; }
-  else { delete panel.dataset.userClosed; openArtifactsRail(); }
+  else { delete panel.dataset.userClosed; openArtifactsRail(true); }
 });
 document.getElementById('closeSidebar')?.addEventListener('click', close_sidebar);
 // R7: wire the Artifacts/Files rail tabs (select() closes over fileViewerEl
@@ -931,7 +931,18 @@ function addStreamingMessage() {
   return document.getElementById('streaming-bubble');
 }
 
-function openArtifactsRail() { if (mobile_query.matches) close_sidebar(); diagramPanel.classList.remove('closed'); }
+/* Open the artifacts rail. On desktop (>=1024px) the rail is a side pane and
+   artifact mounts/restores reveal it automatically (R7). On MOBILE the rail is
+   a full-width OVERLAY, so it must stay closed by default and only open on an
+   EXPLICIT user tap (fromUser) — programmatic mounts (live figures, reload
+   restore) must never pop the overlay over the chat. */
+function openArtifactsRail(fromUser) {
+  if (mobile_query.matches) {
+    if (!fromUser) return;          // programmatic mount: keep mobile default closed
+    close_sidebar();                // dismiss the plan drawer beneath the overlay
+  }
+  diagramPanel.classList.remove('closed');
+}
 function closeArtifactsRail() { diagramPanel.classList.add('closed'); }
 
 /* Right-rail chrome tabs: Artifacts (existing diagram body) vs File (viewer). */
