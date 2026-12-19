@@ -141,6 +141,57 @@ async def maybe_run_final_quiz(
     return None
 
 
+async def maybe_recover_plan(
+    conn: sqlite3.Connection,
+    settings: Any,
+    session: Any,
+    session_id: str,
+    llm: LLMClient,
+) -> list[dict] | None:
+    """Phase-recovery gate: rebuild a missing plan, or None when healthy.
+
+    Dead-end signature (prod session e4ebd86c): phase is ``plan`` or
+    ``teach`` -- phases that IMPLY a plan exists -- yet ``plan_nodes`` is
+    EMPTY and ``plan_json`` is NULL, while graded probe evidence is already
+    on record. This happens when the model narrates a lesson instead of
+    driving the plan tools, or when the stream dies between phases: the
+    learner is stranded with no plan to teach against and no continue path.
+
+    When that exact combination is observed, rebuild the plan from the probe
+    outcomes through the EXISTING planner (PlansService.generate_plan) and
+    return its nodes so the caller can surface a ``build_plan`` frame and the
+    lesson resumes normal flow on this very turn. Every healthy turn in
+    plan/teach already carries nodes, so this returns None after two cheap
+    indexed COUNTs; only the true dead-end pays for a planner round-trip.
+    Any planner failure is swallowed: recovery degrades to the prior state
+    rather than crashing the turn.
+    """
+    phase = current_phase(conn, session_id, session)
+    if phase not in ("plan", "teach"):
+        return None
+    node_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM plan_nodes WHERE session_id = ?", (session_id,)
+    ).fetchone()["n"]
+    if node_count > 0:
+        return None
+    graded = conn.execute(
+        "SELECT COUNT(*) AS n FROM quiz_questions "
+        "WHERE session_id = ? AND status = 'answered'",
+        (session_id,),
+    ).fetchone()["n"]
+    if graded <= 0:
+        return None
+    # function-local imports: see module docstring (import-cycle seam)
+    from app.services.plans import PlansService
+
+    try:
+        result = await PlansService(conn, settings).generate_plan(session_id, llm)
+    except Exception:
+        return None
+    nodes = result.get("plan") or []
+    return nodes or None
+
+
 def current_phase(conn: sqlite3.Connection, session_id: str, session: Any) -> str:
     """Fresh phase read; tools may have flipped it mid-turn.
 

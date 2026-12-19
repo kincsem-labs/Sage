@@ -50,10 +50,24 @@
 .tool-status-line{font-family:var(--font-mono);font-size:11px;letter-spacing:0.05em;text-transform:uppercase;color:var(--accent);padding:var(--space-1) 0}
 .thinking-status{font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--meta);padding:var(--space-1) 0 var(--space-2)}
 .thinking-status:empty{display:none}
-/* stall honesty: gold status text + pulsing stop button while the provider is silent */
+/* stall honesty: gold status text + calm breathing indicator + explicit stop
+   affordance while the provider is silent (90s threshold unchanged). Status
+   text changes cross-fade instead of popping (R1). */
 .tool-status-line.stalled,.thinking-status.stalled{color:var(--gold)}
+.tool-status-line,.thinking-status{transition:color var(--dur) var(--ease)}
+.status-fade{animation:statusFade 220ms var(--ease)}
+@keyframes statusFade{from{opacity:0}to{opacity:1}}
+.stall-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--gold);margin-right:7px;vertical-align:1px;animation:stall-breathe 2.4s var(--ease) infinite}
+@keyframes stall-breathe{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1)}}
+.stall-stop{font-family:var(--font-mono);font-size:10px;letter-spacing:0.05em;text-transform:uppercase;color:var(--gold);border:1px solid var(--gold);border-radius:999px;padding:1px 9px;margin-left:8px;background:none;cursor:pointer;transition:opacity var(--dur) var(--ease)}
+.stall-stop:hover{opacity:.75}
 #stop-btn.prominent{animation:stop-pulse 1.2s ease-in-out infinite;box-shadow:0 0 0 3px rgba(235,111,146,.35)}
 @keyframes stop-pulse{0%,100%{opacity:1}50%{opacity:.55}}
+@media (prefers-reduced-motion: reduce){
+  .stall-dot{animation:none;opacity:1}
+  .status-fade{animation:none}
+  #stop-btn.prominent{animation:none}
+}
 /* queued mid-stream send indicator above the composer */
 .queued-send{font-family:var(--font-mono);font-size:11px;letter-spacing:.04em;color:var(--gold);padding:var(--space-2) var(--space-4) 0}
 
@@ -164,6 +178,16 @@
 .file-viewer__doc:empty{color:var(--meta);font-style:italic}
 .file-viewer__pdf{width:100%;height:78vh;border:1px solid var(--border);border-radius:var(--r);background:#fff;display:block}
 .diagram-panel__empty{color:var(--meta);font-size:13px;text-align:center;padding:var(--space-8) var(--space-4)}
+/* R7: Artifacts/Files tabs inside the right rail */
+.rail-tab{font-family:var(--font-display);font-size:13px;font-weight:500;color:var(--muted);background:none;border:none;border-bottom:2px solid transparent;padding:6px 2px;cursor:pointer;transition:color var(--dur) var(--ease),border-color var(--dur) var(--ease)}
+.rail-tab+.rail-tab{margin-left:var(--space-4)}
+.rail-tab:hover{color:var(--fg)}
+.rail-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.diagram-panel__body[hidden]{display:none}
+.file-viewer[hidden]{display:none}
+.diagram-panel__count{font-family:var(--font-mono);font-size:11px;color:var(--meta);white-space:nowrap}
+.probe-wrap.figure-wrap{margin:0;padding:0}
+@media (prefers-reduced-motion: reduce){.rail-tab{transition:none}}
 .artifact-card{position:relative;background:var(--bg);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--r);padding:var(--space-4);display:flex;flex-direction:column;gap:var(--space-3)}
 .artifact-card[data-kind="mermaid"]{border-left-color:var(--foam)}
 .artifact-card[data-kind="todo"]{border-left-color:var(--rose)}
@@ -256,6 +280,41 @@
 .figure-wrap .artifact-card.fig-mounted .artifact-card__figure{animation:figPartIn 460ms var(--ease) 240ms both}
 @media (prefers-reduced-motion: reduce){
   .figure-wrap .artifact-card.fig-mounted,.figure-wrap .artifact-card.fig-mounted .artifact-card__header,.figure-wrap .artifact-card.fig-mounted .artifact-card__figure{animation:none}
+}
+/* ---- R3: live figure boxes -------------------------------------------
+   A figure/diogram box reserves its size FIRST (shimmer skeleton, fixed
+   min-height), then the real content fades/swaps in inside the SAME box —
+   the surrounding layout never resize-jumps. Incremental repaints for an
+   existing figure replace content in place. Class-gated skeletons: without
+   JS mounting nothing hides. prefers-reduced-motion => instant swap. */
+.fig-skeleton{position:relative;overflow:hidden;border-radius:var(--r);background:var(--surface-sunken);display:flex;flex-direction:column;gap:12px;padding:var(--space-5);min-height:inherit}
+.fig-skeleton__bar{height:12px;border-radius:6px;width:78%;background:linear-gradient(90deg,var(--overlay) 25%,var(--surface-warm) 45%,var(--overlay) 65%);background-size:300% 100%;animation:sageShimmer 1.5s linear infinite}
+.fig-skeleton__bar--mid{width:58%}
+.fig-skeleton__bar--short{width:34%}
+@keyframes sageShimmer{0%{background-position:100% 0}100%{background-position:-100% 0}}
+.artifact-figure-box{position:relative;display:flex;align-items:center;justify-content:center;background:var(--surface-sunken);border-radius:var(--r);transition:min-height var(--dur-slow) var(--ease)}
+.artifact-figure-box .fig-content{width:100%;opacity:0;transform:translateY(5px);transition:opacity 320ms var(--ease),transform 320ms var(--ease)}
+.artifact-figure-box.fig-ready .fig-content{opacity:1;transform:none}
+.artifact-figure-box .fig-content svg{max-width:100%;height:auto;display:block;margin:0 auto}
+.artifact-figure-box .fig-content img{max-width:100%;height:auto}
+@media (prefers-reduced-motion: reduce){
+  .fig-skeleton__bar{animation:none}
+  .artifact-figure-box,.artifact-figure-box .fig-content{transition:none}
+  .artifact-figure-box .fig-content{opacity:1;transform:none}
+}
+/* ---- R1: paragraph-by-paragraph answer reveal ------------------------
+   New top-level blocks inside a rendered assistant bubble fade/rise in one
+   by one (the delta renderer re-renders markdown repeatedly; newly appeared
+   blocks get .blk-in with a small stagger cap so late deltas don't cascade
+   chaotically). Reuses the house easing (--dur/--ease + msgIn-family
+   keyframes) — no second animation system. Class-gated: without the class
+   everything is simply visible, so a missed hook can never hide content. */
+.blk-in{animation:sageBlockRise 420ms var(--ease) both}
+@keyframes sageBlockRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){
+  .blk-in{animation:none}
+  .figure-wrap .artifact-card.fig-mounted,.figure-wrap .artifact-card.fig-mounted .artifact-card__header,.figure-wrap .artifact-card.fig-mounted .artifact-card__figure{animation:none}
+  .think-strip__body{scroll-behavior:auto}
 }
 @keyframes sageOptSlide{to{opacity:1;transform:translateX(0)}}
 .artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option{opacity:0;transform:translateX(12px);animation:sageOptSlide 350ms var(--ease) forwards}
@@ -388,14 +447,22 @@
       </div>
     </main>
 
-    <aside class="diagram-panel" id="diagramPanel" aria-label="File viewer">
+    <aside class="diagram-panel" id="diagramPanel" aria-label="Artifacts and files">
       <div class="diagram-panel__header">
-        <div class="diagram-panel__title">
-          <span>File</span>
+        <div class="diagram-panel__title" role="tablist" aria-label="Right rail sections">
+          <button type="button" class="rail-tab active" id="rail-tab-artifacts" data-rail="artifacts" role="tab" aria-selected="true">Artifacts</button>
+          <button type="button" class="rail-tab" id="rail-tab-files" data-rail="files" role="tab" aria-selected="false">Files</button>
         </div>
-        <button class="icon-btn" id="closeDiagram" aria-label="Close file viewer" style="width:28px;height:28px"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4L4 12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button>
+        <span class="diagram-panel__count" id="artifacts-count"></span>
+        <button class="icon-btn" id="closeDiagram" aria-label="Close right rail" style="width:28px;height:28px"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4L4 12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button>
       </div>
-      <div class="file-viewer" id="fileViewer">
+      <!-- R7: quizzes + artifacts live in the RIGHT rail so the left pane is
+           primarily chat text (readable without scrolling). Narrow/mobile
+           keeps the stacked overlay fallback already handled by CSS. -->
+      <div class="diagram-panel__body" id="artifactRail" role="tabpanel" aria-labelledby="rail-tab-artifacts">
+        <div class="diagram-panel__empty" id="artifacts-empty">No artifacts yet — figures, quizzes and checklists Sage generates land here.</div>
+      </div>
+      <div class="file-viewer" id="fileViewer" role="tabpanel" aria-labelledby="rail-tab-files" hidden>
         <div class="file-viewer__empty">No files in this session. Upload a file and Sage will teach from it here.</div>
       </div>
     </aside>
@@ -463,14 +530,17 @@ let sse_last_event_at = 0;
 let stall_timer = null;
 let stall_announced = false;
 let stall_prev_status = '';
+const STALL_ANNOUNCE_S = 90;          // announce threshold, unchanged per contract R4
 /* Thinking subtext strip state (per turn; view layer only, never persisted) */
 const THINK_SILENCE_EXPAND_MS = 20000;  // auto-expand after this much thinking silence
 const THINK_LEN_EXPAND = 400;           // …or once this much reasoning has accumulated
 const THINK_TAIL_CHARS = 600;           // visible window: last N sanitized chars
 const THINK_RAW_CAP = 4000;             // bound memory on very long reasoning streams
-let think_strip = null;                 // { root, body, toggle, raw, expanded, user_set }
+let think_strip = null;                 // { root, body, toggle, raw, expanded, user_set, last_release_at }
 let think_last_at = 0;
 let think_timer = null;
+let think_pending = '';                 // unreleased buffered reasoning deltas
+let think_flush_timer = null;           // sentence-release pump
 let artifacts = [];
 let artifactCounter = 0;
 let last_math_typeset = 0;
@@ -501,15 +571,41 @@ function escAttr(s){return esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 const box = document.getElementById('messages');
 const chatEl = document.getElementById('chat');
 const diagramPanel = document.getElementById('diagramPanel');
-// artifacts rail removed; a harmless shim so legacy artifact card functions no-op
+// R7: the right rail is REAL again — quizzes + artifacts mount here so the
+// left pane stays primarily chat text. Legacy names kept so existing card
+// code paths keep working unchanged.
+const artifactRailEl = document.getElementById('artifactRail');
 const diagramBody = {
-  querySelector: () => null,
-  querySelectorAll: () => [],
-  appendChild: () => {},
-  prepend: () => {},
-  innerHTML: '',
-  scrollTop: 0,
+  _el: artifactRailEl,
+  querySelector(sel) { return artifactRailEl ? artifactRailEl.querySelector(sel) : null; },
+  querySelectorAll(sel) { return artifactRailEl ? artifactRailEl.querySelectorAll(sel) : []; },
+  appendChild(el) { if (artifactRailEl) artifactRailEl.appendChild(el); },
+  prepend(el) { if (artifactRailEl) artifactRailEl.prepend(el); },
+  get innerHTML() { return artifactRailEl ? artifactRailEl.innerHTML : ''; },
+  set innerHTML(v) { if (artifactRailEl) artifactRailEl.innerHTML = v; },
+  get scrollTop() { return artifactRailEl ? artifactRailEl.scrollTop : 0; },
+  set scrollTop(v) { if (artifactRailEl) artifactRailEl.scrollTop = v; },
 };
+/* Rail tab switcher: Artifacts vs Files panels share the same aside.
+   Declared as a function because fileViewerEl/renderFileTab are defined
+   further down; initRailTabs() is invoked after they exist. */
+function initRailTabs() {
+  const filesTab = document.getElementById('rail-tab-files');
+  const artTab = document.getElementById('rail-tab-artifacts');
+  if (!filesTab || !artTab) return;
+  function select(which) {
+    const showFiles = which === 'files';
+    filesTab.classList.toggle('active', showFiles);
+    artTab.classList.toggle('active', !showFiles);
+    filesTab.setAttribute('aria-selected', String(showFiles));
+    artTab.setAttribute('aria-selected', String(!showFiles));
+    if (fileViewerEl) fileViewerEl.hidden = !showFiles;
+    if (artifactRailEl) artifactRailEl.hidden = showFiles;
+    if (showFiles && typeof renderFileTab === 'function') renderFileTab();
+  }
+  filesTab.addEventListener('click', () => select('files'));
+  artTab.addEventListener('click', () => select('artifacts'));
+}
 const input = document.getElementById('message-input');
 const sendBtn = document.getElementById('send-btn');
 const stopBtn = document.getElementById('stop-btn');
@@ -520,7 +616,15 @@ const sidebar = document.getElementById('sidebar');
 const backdrop = document.getElementById('sidebar-backdrop');
 const menu_btn = document.getElementById('menu-btn');
 const mobile_query = window.matchMedia('(max-width: 1023px)');
-const reduced_motion = { matches: false }; // animations force-enabled
+// R1 contract: honor prefers-reduced-motion with an instant fallback. Kept as
+// a live object so later reads see changes; defaults to animations-on when
+// matchMedia is unavailable.
+const reduced_motion = (() => {
+  try {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    return { get matches() { return mq.matches; } };
+  } catch (e) { return { matches: false }; }
+})();
 function reconcile_sidebar() {
   try{
     if (!sidebar || !backdrop || !menu_btn) return;
@@ -556,7 +660,8 @@ function toggleSidebar() {
 }
 try{ reconcile_sidebar(); }catch(e){}
 // Mobile: artifacts rail defaults CLOSED so it never covers the chat (it overlays full-width there).
-// Desktop: rail stays open as a persistent side panel.
+// Desktop: R7 — the rail is the artifact home, so it opens by default and
+// only a deliberate close hides it (userClosed persists for the session).
 (function(){
   const mq = window.matchMedia('(max-width:1023px)');
   const railEl = document.getElementById('diagramPanel');
@@ -564,14 +669,12 @@ try{ reconcile_sidebar(); }catch(e){}
     if(!railEl) return;
     if(mq.matches){ railEl.classList.add('closed'); }
     else if (railEl.dataset.userClosed) { railEl.classList.add('closed'); }
-    else {
-      railEl.classList.add('closed');  // file viewer stays closed until a file is opened
-    }
+    else { railEl.classList.remove('closed'); }   // desktop: artifacts visible beside chat
   }
   applyRailDefault();
   mq.addEventListener('change', e => {
     if(e.matches){ railEl.classList.add('closed'); }
-    else if (!railEl.dataset.userClosed && fileViewerEl && fileViewerEl.innerHTML.trim()) {
+    else if (!railEl.dataset.userClosed) {
       railEl.classList.remove('closed');
     }
   });
@@ -588,9 +691,12 @@ document.getElementById('rail-btn')?.addEventListener('click', () => {
   const panel = document.getElementById('diagramPanel');
   const closing = !panel.classList.contains('closed');
   if (closing) { closeArtifactsRail(); panel.dataset.userClosed = '1'; }
-  else { delete panel.dataset.userClosed; openArtifactsRail(); }
+  else { delete panel.dataset.userClosed; openArtifactsRail(true); }
 });
 document.getElementById('closeSidebar')?.addEventListener('click', close_sidebar);
+// R7: wire the Artifacts/Files rail tabs (select() closes over fileViewerEl
+// /renderFileTab lazily, evaluated at click time once they exist).
+try { initRailTabs(); } catch (e) {}
 
 function sync_nav_workspace() {
   const link = document.getElementById('nav-workspace');
@@ -794,8 +900,7 @@ function addMessage(role, content, options = {}) {
    d.innerHTML = html;
   if (options._raw) d.querySelector('.msg__bubble').dataset.rawContent = options._raw;
   box.appendChild(d);
-  if (role === 'assistant' && !options.no_word_anim) { renderChatMermaid(d); render_math(true).then(() => { const bubble=d.querySelector('.msg__bubble'); if(bubble) wrapWords(bubble); }); }
-  else if (role === 'assistant') { render_math(true); renderChatMermaid(d); }
+  if (role === 'assistant') { renderChatMermaid(d); render_math(true); }
   box.scrollTop = box.scrollHeight;
   return d;
 }
@@ -826,7 +931,18 @@ function addStreamingMessage() {
   return document.getElementById('streaming-bubble');
 }
 
-function openArtifactsRail() { if (mobile_query.matches) close_sidebar(); diagramPanel.classList.remove('closed'); }
+/* Open the artifacts rail. On desktop (>=1024px) the rail is a side pane and
+   artifact mounts/restores reveal it automatically (R7). On MOBILE the rail is
+   a full-width OVERLAY, so it must stay closed by default and only open on an
+   EXPLICIT user tap (fromUser) — programmatic mounts (live figures, reload
+   restore) must never pop the overlay over the chat. */
+function openArtifactsRail(fromUser) {
+  if (mobile_query.matches) {
+    if (!fromUser) return;          // programmatic mount: keep mobile default closed
+    close_sidebar();                // dismiss the plan drawer beneath the overlay
+  }
+  diagramPanel.classList.remove('closed');
+}
 function closeArtifactsRail() { diagramPanel.classList.add('closed'); }
 
 /* Right-rail chrome tabs: Artifacts (existing diagram body) vs File (viewer). */
@@ -897,7 +1013,16 @@ function focusPlanArtifact(card) {
 function show_card(card) { setTimeout(() => { card.classList.add('visible'); wrapQuizWords(card); }, 60); }
 
 function updateArtifactsCount() {
-  // artifacts rail removed; nothing to count
+  const el = document.getElementById('artifacts-count');
+  if (!el) return;
+  const n = diagramBody.querySelectorAll('.artifact-card').length;
+  el.textContent = n ? `${n} item${n === 1 ? '' : 's'}` : '';
+  refreshRailEmpty();
+}
+function refreshRailEmpty() {
+  const empty = document.getElementById('artifacts-empty');
+  if (!empty) return;
+  empty.hidden = !!diagramBody.querySelector('.artifact-card');
 }
 
 function formatMarker(n) {
@@ -944,6 +1069,19 @@ async function renderMermaidIn(container, source) {
 }
 
 function buildDiagramCard(envelope, artifact) {
+  const card = document.createElement('article');
+  card.className = 'artifact-card';
+  card.dataset.kind = ARTIFACT_KIND.DIAGRAM;
+  card.setAttribute('aria-label', envelope.content && envelope.content.title || 'Diagram');
+  const marker = document.createElement('span');
+  marker.className = 'artifact-card__marker';
+  marker.textContent = formatMarker(artifact.number);
+  const title = document.createElement('h3');
+  title.className = 'artifact-card__title';
+  title.textContent = (envelope.content && envelope.content.title) || 'Diagram';
+  const badge = document.createElement('span');
+  badge.className = 'artifact-card__badge';
+  badge.textContent = 'rendered';
   const header = document.createElement('header');
   header.className = 'artifact-card__header';
   header.appendChild(marker);
@@ -1033,52 +1171,182 @@ function sanitizeFigureHtml(html) {
   return doc.body.innerHTML;
 }
 
-function buildFigureCard(envelope, artifact) {
+/* ---- R3: live figure box primitive ------------------------------------
+   Mount-first pattern: a sized box with a shimmer skeleton reserves space
+   immediately; paint(html) fills it behind a short fade INSIDE the same
+   box. Later paints for the same figure replace content in place (no
+   resize-jump of surrounding layout, no stacked duplicate cards).
+
+   R5 CSS ISOLATION: the content container is a SHADOW ROOT. Untrusted
+   artifact markup (model-generated html/svg incl. inline <style> blocks)
+   attaches inside it, so its selectors/styles physically cannot reach the
+   host document — a hostile artifact can no longer break page chrome.
+   Inherited properties (font/color) still cross the boundary normally;
+   a tiny scoped stylesheet inside the root restores responsive sizing. */
+const FIG_SHADOW_CSS = [
+  ':host{display:block;width:100%}',
+  'svg{max-width:100%;height:auto;display:block;margin:0 auto}',
+  'img{max-width:100%;height:auto}',
+  '*{box-sizing:border-box}',
+].join('\n');
+function attachFigureShadow(host) {
+  // Shadow DOM is supported everywhere this workspace runs; the try/catch is
+  // pure defense so an exotic engine degrades to a plain container instead
+  // of throwing mid-render.
+  try { return host.attachShadow({ mode: 'open' }); } catch (e) { return null; }
+}
+function makeLiveFigureBox(minHeightPx) {
+  const box = document.createElement('div');
+  box.className = 'artifact-figure-box';
+  box.style.minHeight = minHeightPx + 'px';
+  const skel = document.createElement('div');
+  skel.className = 'fig-skeleton';
+  skel.setAttribute('aria-hidden', 'true');
+  skel.innerHTML = '<div class="fig-skeleton__bar"></div><div class="fig-skeleton__bar fig-skeleton__bar--mid"></div><div class="fig-skeleton__bar fig-skeleton__bar--short"></div>';
+  box.appendChild(skel);
+  const content = document.createElement('div');
+  content.className = 'fig-content';
+  box.appendChild(content);
+  const shadow = attachFigureShadow(content);
+  let painted = false;
+  return {
+    box,
+    /* Returns the scope (shadow root when available, else the plain
+       container) that callers should query/mutate for post-processing. */
+    paint(html) {
+      const scope = shadow || content;
+      scope.innerHTML = '';
+      if (shadow) {
+        const css = document.createElement('style');
+        css.textContent = FIG_SHADOW_CSS;
+        shadow.appendChild(css);
+      }
+      const holder = document.createElement('div');
+      holder.className = 'fig-inner';
+      holder.innerHTML = html || '';
+      scope.appendChild(holder);
+      if (!painted) {
+        painted = true;
+        // Idempotent swap: skeleton removes exactly once, content fades in
+        // inside the reserved box. Primary path is double-rAF (one committed
+        // shimmer frame first); the timer backstop covers rAF starvation --
+        // hidden or throttled tabs stop producing frames, and without the
+        // fallback the skeleton would hang forever after paint().
+        let swapped = false;
+        const swapToContent = () => {
+          if (swapped) return;
+          swapped = true;
+          if (skel.parentNode) skel.remove();
+          box.classList.add('fig-ready');
+        };
+        requestAnimationFrame(() => requestAnimationFrame(swapToContent));
+        setTimeout(swapToContent, 600);
+      }
+      return holder;
+    },
+    get ready() { return painted; },
+  };
+}
+
+function buildFigureShell(title, number, outputId) {
+  // Shared card chrome for both paths (turn-end flush + live mount): the
+  // box is ALWAYS mounted as a live figure box (skeleton first), so callers
+  // can defer paint(html) until the content is actually available.
   const card = document.createElement('article');
   card.className = 'artifact-card';
   card.dataset.kind = 'figure';
-  card.setAttribute('aria-label', envelope.content.title);
+  card.setAttribute('aria-label', title);
   const marker = document.createElement('span');
   marker.className = 'artifact-card__marker';
-  marker.textContent = formatMarker(artifact.number);
-  const title = document.createElement('h3');
-  title.className = 'artifact-card__title';
-  title.textContent = envelope.content.title;
+  marker.textContent = formatMarker(number);
+  const heading = document.createElement('h3');
+  heading.className = 'artifact-card__title';
+  heading.textContent = title;
   const badge = document.createElement('span');
   badge.className = 'artifact-card__badge';
-  badge.textContent = 'rendered';
+  badge.textContent = 'drawing\u2026';
   const header = document.createElement('header');
   header.className = 'artifact-card__header';
   header.appendChild(marker);
-  header.appendChild(title);
+  header.appendChild(heading);
   header.appendChild(badge);
   const content = document.createElement('div');
   content.className = 'artifact-card__content artifact-card__figure-content';
-  const wrap = document.createElement('div');
-  wrap.className = 'artifact-card__figure';
-  const clean = sanitizeFigureHtml(envelope.content.html || '');
-  if (clean.includes('<svg')) {
-    wrap.innerHTML = clean;
-    // neutralize fixed pixel geometry: svg scales via viewBox, wrappers go auto,
-    // otherwise a div hardcoded to the svg's native height clips it when the
-    // card renders wider than the authored width
-    wrap.querySelectorAll('svg').forEach((svg) => {
-      svg.removeAttribute('width');
-      svg.removeAttribute('height');
-      svg.style.maxWidth = '100%';
-      svg.style.height = 'auto';
-    });
-    wrap.querySelectorAll('div, span, figure').forEach((el) => {
-      if (el.style.height && el.style.height.endsWith('px')) el.style.height = 'auto';
-    });
-  } else {
-    wrap.innerHTML = '<div class="artifact-card__diagram-error">The figure could not be rendered. Ask Sage to regenerate.</div>';
-  }
-  content.appendChild(wrap);
+  const figbox = makeLiveFigureBox(240);
+  content.appendChild(figbox.box);
   card.appendChild(header);
   card.appendChild(content);
+  card.dataset.outputId = String(outputId || title || '');
+  card._figbox = figbox;
   return card;
 }
+
+function prepareFigureContent(inner) {
+  // neutralize fixed pixel geometry: svg scales via viewBox, wrappers go auto,
+  // otherwise a div hardcoded to the svg's native height clips it when the
+  // card renders wider than the authored width
+  inner.querySelectorAll('svg').forEach((svg) => {
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svg.style.maxWidth = '100%';
+    svg.style.height = 'auto';
+  });
+  inner.querySelectorAll('div, span, figure').forEach((el) => {
+    if (el.style.height && el.style.height.endsWith('px')) el.style.height = 'auto';
+  });
+  return inner;
+}
+
+function paintFigureInto(entry, html) {
+  const clean = sanitizeFigureHtml(html || '');
+  const badge = entry.card.querySelector('.artifact-card__badge');
+  if (!clean.trim()) {
+    // unusable payload: degrade honestly instead of leaving an eternal skeleton
+    if (entry.figbox.ready) { /* keep prior good paint */ }
+    else {
+      const fb = entry.figbox.box.querySelector('.fig-skeleton');
+      if (fb) fb.remove();
+      const err = document.createElement('div');
+      err.className = 'artifact-card__diagram-error';
+      err.textContent = 'The figure could not be rendered. Ask Sage to regenerate.';
+      entry.figbox.box.appendChild(err);
+      entry.figbox.box.classList.add('fig-ready');
+    }
+    if (badge) badge.textContent = 'unavailable';
+    entry.painted = true;
+    return;
+  }
+  const inner = entry.figbox.paint(clean);
+  prepareFigureContent(inner);
+  if (badge && entry.figbox.ready) badge.textContent = 'rendered';
+  entry.painted = true;
+}
+
+/* ---- R3: live figure registry ----------------------------------------
+   One reserved box per figure TITLE within a turn. tool_result mounts the
+   skeleton IMMEDIATELY (space reserved, shimmer = honest "drawing…"), the
+   flush at turn end paints the real content into the SAME box. A repeated
+   fragment with an identical title repaints in place instead of stacking a
+   duplicate card — the layout never resize-jumps.
+
+   R7: figure cards mount in the RIGHT rail (same home as every other
+   artifact) so the left pane stays primarily chat text. */
+let liveFigureEntries = [];
+function figureKey(title) { return String(title || 'Figure').trim().toLowerCase(); }
+function ensureLiveFigureEntry(key, number, outputId) {
+  let entry = liveFigureEntries.find(e => e.key === key);
+  if (entry) return entry;
+  const wrap = document.createElement('div');
+  wrap.className = 'probe-wrap figure-wrap';
+  const card = buildFigureShell(key.charAt(0).toUpperCase() + key.slice(1), number, outputId);
+  wrap.appendChild(card);
+  diagramBody.appendChild(wrap);          // right rail, not the chat column
+  entry = { key, wrap, card, figbox: card._figbox, painted: false };
+  liveFigureEntries.push(entry);
+  openArtifactsRail();
+  return entry;
+}
+function resetLiveFigureRegistry() { liveFigureEntries = []; }
 
 function buildTodoCard(envelope, artifact) {
   const card = document.createElement('article');
@@ -1272,10 +1540,17 @@ function appendArtifact(envelope) {
   const number = ++artifactCounter;
   const artifact = { id: envelope.output_id, kind, number, element: null };
   let element = null;
+  let mounted_by_registry = false;   // figures self-mount into the rail
   if (kind === ARTIFACT_KIND.DIAGRAM) {
     element = buildDiagramCard(envelope, artifact);
   } else if (kind === ARTIFACT_KIND.FIGURE) {
-    element = buildFigureCard(envelope, artifact);
+    // R3: shell mounts skeleton-first via the registry; painting happens
+    // right below (or later for incremental repaints keyed by title).
+    const key = figureKey(envelope.content && envelope.content.title);
+    const entry = ensureLiveFigureEntry(key, number, envelope.id || '');
+    element = entry.card;
+    if (envelope.content && envelope.content.html) paintFigureInto(entry, envelope.content.html);
+    mounted_by_registry = true;
   } else if (kind === ARTIFACT_KIND.TODO) {
     element = buildTodoCard(envelope, artifact);
   } else if (kind === ARTIFACT_KIND.QUIZ) {
@@ -1285,21 +1560,73 @@ function appendArtifact(envelope) {
   }
   artifact.element = element;
   artifacts.push(artifact);
-  // All artifact kinds (diagrams, quizzes, checklists) render in the right
-  // "Artifacts" rail at the same card width as the flowcharts.
-  if (diagramBody.querySelector('.diagram-panel__empty')) diagramBody.innerHTML = '';
-  diagramBody.appendChild(element);
+  // All artifact kinds (figures, diagrams, quizzes, checklists) render in the
+  // RIGHT "Artifacts" rail at a consistent card width (R7), keeping the left
+  // pane primarily chat text.
+  const _emptyEl = diagramBody.querySelector('.diagram-panel__empty'); if (_emptyEl) _emptyEl.hidden = true;
+  if (!mounted_by_registry) diagramBody.appendChild(element);
   show_card(element);
   updateArtifactsCount();
   openArtifactsRail();
   return artifact;
 }
 
+/* ---- R6: restore persisted artifacts on reload ------------------------
+   GET /sessions/{id}/outputs returns every generated_outputs row oldest
+   first: {id, kind, title, payload, status, created_at}. Rebuild each
+   supported card into the rail so figures/quizzes/checklists survive a
+   page refresh instead of vanishing. Chat/teach envelopes carry no card
+   surface and are skipped. Unknown kinds never throw — worst case one
+   honest error card, matching live-mount behavior. */
+async function restoreArtifacts() {
+  if (!sessionId) return;
+  try {
+    const res = await apiFetch(`/sessions/${sessionId}/outputs`);
+    if (!res.ok) return;
+    const data = await res.json().catch(() => ({}));
+    const rows = Array.isArray(data.outputs) ? data.outputs : [];
+    for (const row of rows) {
+      try {
+        const kind = String(row.kind || '').toLowerCase();
+        if (kind === 'chat' || kind === 'teach') continue;   // no card surface
+        const payload = row.payload && typeof row.payload === 'object' ? row.payload : {};
+        const content = payload.content || {};
+        if (kind === 'figure') {
+          appendArtifact({ kind: ARTIFACT_KIND.FIGURE, output_id: payload.output_id || row.id,
+            content: { title: content.title || row.title || 'Figure', html: content.html || '' } });
+        } else if (kind === 'quiz') {
+          if (!Array.isArray(content.questions)) continue;
+          appendArtifact({ kind: ARTIFACT_KIND.QUIZ, output_id: payload.output_id || row.id,
+            content: { title: row.title || 'Quiz', questions: content.questions } });
+        } else if (kind === 'todo') {
+          if (!Array.isArray(content.items)) continue;
+          appendArtifact({ kind: ARTIFACT_KIND.TODO, output_id: payload.output_id || row.id,
+            content: { title: content.title || row.title || 'Checklist', items: content.items },
+            validation: { status: row.status || 'validated' } });
+        } else if (kind === 'mermaid') {
+          appendArtifact({ kind: ARTIFACT_KIND.DIAGRAM, output_id: payload.output_id || row.id,
+            content: { title: content.title || row.title || 'Diagram', source: content.source || '',
+              diagram_type: content.diagram_type || 'diagram' },
+            validation: { status: row.status || 'validated' } });
+        } else if (kind === 'latex') {
+          appendArtifact({ kind: ARTIFACT_KIND.DIAGRAM, output_id: payload.output_id || row.id,
+            content: { title: content.title || row.title || 'LaTeX', source: content.latex || '',
+              diagram_type: 'latex' },
+            validation: { status: row.status || 'validated' } });
+        }
+        // any other kind: intentionally ignored (forward-compatible)
+      } catch (_) {}
+    }
+    updateArtifactsCount();
+    refreshRailEmpty();
+  } catch (e) { /* offline/404: history simply shows without artifacts */ }
+}
+
 function appendErrorArtifact(kind, title, message) {
   artifactCounter += 1;
   const element = buildErrorCard(kind, title, message);
   artifacts.push({ id: `error-${artifactCounter}`, kind, number: artifactCounter, element });
-  if (diagramBody.querySelector('.diagram-panel__empty')) diagramBody.innerHTML = '';
+  const _emptyEl = diagramBody.querySelector('.diagram-panel__empty'); if (_emptyEl) _emptyEl.hidden = true;
   diagramBody.appendChild(element);
   show_card(element);
   updateArtifactsCount();
@@ -1334,6 +1661,20 @@ function setComposerError(message) {
 function setComposerStatus(message) {
   composerStatus.textContent = message;
 }
+/* Cross-fade a status line's text instead of popping it. R1: only fade when
+   the text actually changes and the element is already live; reduced-motion
+   skips the animation entirely. */
+function status_set_text(el, message) {
+  if (!el) return;
+  const msg = String(message == null ? '' : message);
+  if (el.textContent === msg) return;
+  el.textContent = msg;
+  try {
+    el.classList.remove('status-fade');
+    void el.offsetWidth;              // restart the fade even on rapid changes
+    el.classList.add('status-fade');
+  } catch (e) {}
+}
 /* Turn/tool status renders where Sage's reply lands — in the assistant
    message area — not in the composer toolbar above the input. Before the
    first token it sits in the typing placeholder's .thinking-status; once
@@ -1352,12 +1693,12 @@ function setTurnStatus(message) {
         sl.className = 'tool-status-line';
         streaming_msg.appendChild(sl);
       }
-      sl.textContent = message;
+      status_set_text(sl, message);
     } else {
       let ind = document.getElementById('typing-indicator');
       if (!ind) { ind = addTypingIndicator(); ind.dataset.turn_status = '1'; }
       const st = ind.querySelector('.thinking-status');
-      if (st) st.textContent = message;
+      if (st) status_set_text(st, message);
     }
     box.scrollTop = box.scrollHeight;
     return;
@@ -1410,32 +1751,72 @@ function stallStatusEl() {
   return document.querySelector('#streaming-msg > .tool-status-line')
     || document.querySelector('#typing-indicator .thinking-status');
 }
+/* Build/refresh the stalled-status DOM (textContent-only): breathing gold
+   dot + honest elapsed seconds + an explicit stop affordance. The DOM is
+   built ONCE per stall (the breathing animation must not restart each tick);
+   later ticks only rewrite the seconds counter. R4 keeps the 90s announce
+   threshold untouched; only the presentation changed. */
+function renderStallStatus(silent) {
+  const el = stallStatusEl();
+  if (!el) return;
+  if (el.dataset.stallBuilt !== '1') {
+    el.dataset.stallBuilt = '1';
+    el.textContent = '';
+    const dot = document.createElement('span');
+    dot.className = 'stall-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    el.appendChild(dot);
+    const txt = document.createElement('span');
+    txt.className = 'stall-txt';
+    el.appendChild(txt);
+    el.appendChild(document.createTextNode(' \u2014 stop anytime'));
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'stall-stop';
+    btn.textContent = 'stop now';
+    btn.addEventListener('click', () => {
+      if (streamCtrl) streamCtrl.abort();
+      if (sessionId) apiFetch(`/sessions/${sessionId}/stop`, { method: 'POST' }).catch(() => {});
+    });
+    el.appendChild(btn);
+  }
+  const txt = el.querySelector('.stall-txt');
+  if (txt) txt.textContent = `still generating · ${silent}s`;
+  el.classList.add('stalled');
+  if (stopBtn) stopBtn.classList.add('prominent');
+}
 function stallTick() {
   if (!streaming) return;
   const silent = Math.floor((Date.now() - sse_last_event_at) / 1000);
-  if (silent < 90) return;
+  if (silent < STALL_ANNOUNCE_S) return;   // 90s threshold, unchanged
   if (!stall_announced) {
     const el = stallStatusEl();
     stall_prev_status = el ? (el.textContent || '') : '';
     stall_announced = true;
   }
-  setTurnStatus(`Still working… no response for ${silent}s`);
-  const el = stallStatusEl();
-  if (el) el.classList.add('stalled');
-  if (stopBtn) stopBtn.classList.add('prominent');
+  // The custom DOM (dot + seconds + stop button) lives outside textContent
+  // bookkeeping, so refresh it directly instead of going through setTurnStatus.
+  renderStallStatus(silent);
 }
-function recoverFromStall() {
+/* Recovery: progress frames prove liveness -> quiet 'working…'; other real
+   events restore the last tool status. Either way the stall chrome comes off
+   and the status line cross-fades instead of popping. */
+function recoverFromStall(ev_type) {
   if (!stall_announced) return;
   stall_announced = false;
-  setTurnStatus(stall_prev_status);
+  // The custom stall DOM lives inside the status element; wiping its content
+  // and clearing the build flag lets the next real status rebuild cleanly.
   const el = stallStatusEl();
-  if (el) el.classList.remove('stalled');
+  if (el) { el.textContent = ''; delete el.dataset.stallBuilt; el.classList.remove('stalled'); }
+  setTurnStatus(ev_type === 'progress' ? 'working\u2026' : stall_prev_status);
   if (stopBtn) stopBtn.classList.remove('prominent');
 }
 function startStallWatch() {
   stopStallWatch();
   sse_last_event_at = Date.now();
-  stall_timer = setInterval(stallTick, 5000);
+  // 1s cadence so elapsed-seconds stay honest; the ANNOUNCE threshold is
+  // the only timing gate and it is unchanged at 90s.
+  stall_timer = setInterval(stallTick, 1000);
 }
 function stopStallWatch() {
   if (stall_timer) { clearInterval(stall_timer); stall_timer = null; }
@@ -1444,17 +1825,21 @@ function stopStallWatch() {
 }
 
 /* ---- thinking subtext strip -------------------------------------------
-   Model reasoning deltas ({type:'thinking'}) used to be discarded here;
-   they now feed a compact collapsible strip so a long-thinking turn shows
-   progress instead of a frozen-looking pill. Pure view layer: nothing is
-   persisted and no other wire handling changes. Reasoning text is untrusted:
-   it is rendered via textContent ONLY (never innerHTML — XSS gate), raw
-   JSON/tool-internals are stripped, and the visible window is tail-capped.
+   Model reasoning deltas ({type:'thinking'}) feed a compact collapsible
+   strip so a long-thinking turn shows progress instead of a frozen-looking
+   pill. Pure view layer: nothing is persisted and no other wire handling
+   changes. Reasoning text is untrusted: it is rendered via textContent ONLY
+   (never innerHTML — XSS gate), raw JSON/tool-internals are stripped, and
+   the visible window is tail-capped.
    Collapsed by default; auto-expands on ~20s of thinking silence or >400
    accumulated chars; collapses again when the answer starts streaming.
-   Latency contract: EVERY thinking frame lands in the strip immediately —
-   no client-side batching, throttling or sentence-boundary buffering
-   (granularity is whatever the provider emits; verified passthrough). */
+   Sentence buffering (2026-12): reasoning tokens arrive raggedly; flushing
+   every frame jitters the strip. Deltas are buffered and released whole
+   sentences/lines at a bounded pace (THINK_RELEASE_CPS), remainder flushed
+   on done/turn-end. Sanitization is unchanged. */
+const THINK_RELEASE_CPS = 60;          // max release rate, chars/sec
+const THINK_FLUSH_MS = 80;             // release timer tick
+const THINK_FORCE_CUT = 240;           // no-boundary run longer than this cuts at last space
 function think_sanitize(raw) {
   let t = String(raw == null ? '' : raw);
   t = t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');                       // control chars
@@ -1520,22 +1905,73 @@ function think_note(delta) {
   if (!piece) return;
   const s = think_ensure();
   if (!s.root.isConnected) think_mount();    // typing indicator was recycled mid-turn
-  s.raw += piece;
-  if (s.raw.length > THINK_RAW_CAP) s.raw = s.raw.slice(-THINK_RAW_CAP);
-  think_last_at = Date.now();
-  s.body.textContent = think_sanitize(s.raw);   // textContent only: no HTML injection
+  think_pending += piece;                   // buffer raw deltas; released per-sentence below
+  think_last_at = Date.now();               // silence clock tracks INBOUND frames, not releases
+  if (!think_flush_timer) think_flush_timer = setInterval(() => think_release(false), THINK_FLUSH_MS);
   if (!think_timer) think_timer = setInterval(think_tick, 2000);
+}
+/* First line/sentence boundary in str: exclusive end index of the FIRST
+   boundary at or before max, or -1. Boundaries: a newline, or sentence-
+   ending punctuation followed by whitespace/end-of-string. Releasing at
+   the FIRST boundary (not the last) keeps each painted chunk to one
+   sentence regardless of how the budget grows. */
+function think_find_cut(str, max) {
+  const n = Math.min(str.length, max);
+  for (let i = 0; i < n; i++) {
+    const c = str[i];
+    if (c === '\n') return i + 1;
+    if (c === '.' || c === '!' || c === '?' || c === '\u2026') {
+      const nxt = str[i + 1];
+      if (nxt === undefined || nxt === ' ' || nxt === '\n' || nxt === '\u00a0') return i + 1;
+    }
+  }
+  return -1;
+}
+/* Release whole sentences/lines from the buffer at a bounded pace. The
+   release clock advances ONLY when something actually releases, so waiting
+   for a sentence boundary does not burn budget. An unfinished sentence is
+   held until one completes; a pathological run without any boundary
+   force-cuts at the last space past THINK_FORCE_CUT chars. Turn end calls
+   think_release(true) to flush the remainder. */
+function think_release(final) {
+  if (!think_strip) return;
+  const s = think_strip;
+  if (!think_pending) return;
+  const now = Date.now();
+  if (!s.last_release_at) { s.last_release_at = now; return; }
+  let limit = Infinity;
+  if (!final) {
+    limit = Math.round(((now - s.last_release_at) / 1000) * THINK_RELEASE_CPS);
+    if (limit < 8) return;                  // below readable granularity this tick
+  }
+  let cut = final ? think_pending.length : think_find_cut(think_pending, limit);
+  if (cut < 0 && !final && think_pending.length >= THINK_FORCE_CUT) {
+    const sp = think_pending.lastIndexOf(' ', limit);
+    cut = sp > 0 ? sp + 1 : -1;
+  }
+  if (cut <= 0) return;                     // no releasable boundary yet; clock holds
+  s.last_release_at = now;
+  const chunk = think_pending.slice(0, cut);
+  think_pending = think_pending.slice(cut);
+  s.raw = (s.raw || '') + chunk;
+  if (s.raw.length > THINK_RAW_CAP) s.raw = s.raw.slice(-THINK_RAW_CAP);
+  s.body.textContent = think_sanitize(s.raw);   // textContent only: no HTML injection
+  try { s.body.scrollTop = s.body.scrollHeight; } catch (e) {}
   if (s.raw.length >= THINK_LEN_EXPAND) think_auto_expand();
+  if (final) { think_stop_flush(); think_pending = ''; }
 }
 function think_tick() {
   if (!think_strip) { think_stop_timer(); return; }
   if (Date.now() - think_last_at >= THINK_SILENCE_EXPAND_MS) think_auto_expand();
 }
 function think_stop_timer() { if (think_timer) { clearInterval(think_timer); think_timer = null; } }
-/* Answer streaming began: park the strip above the bubble (it died with the
-   typing indicator if it lived there) and collapse it again. */
+function think_stop_flush() { if (think_flush_timer) { clearInterval(think_flush_timer); think_flush_timer = null; } }
+/* Answer streaming began: flush any held reasoning tail, park the strip above
+   the bubble (it died with the typing indicator if it lived there), and
+   collapse it again. */
 function think_answer_started() {
   think_stop_timer();
+  if (think_pending) think_release(true); else think_stop_flush();
   if (!think_strip) return;
   const sm = document.getElementById('streaming-msg');
   const b = sm && sm.querySelector('#streaming-bubble');
@@ -1544,7 +1980,12 @@ function think_answer_started() {
   think_strip.root.classList.remove('auto');
 }
 function think_turn_end() {
+  // Turn boundary: stop both pumps, drop any unreleased tail (a fresh turn
+  // rebuilds the strip from scratch), reset buffer state.
   think_stop_timer();
+  think_stop_flush();
+  if (think_pending && think_strip) think_release(true);
+  think_pending = '';
   think_strip = null;
   think_last_at = 0;
 }
@@ -2070,6 +2511,7 @@ async function sendMessage() {
   pendingCards = [];           // fresh render queue per turn
   pendingReviewCards = [];     // fresh review-card queue per turn
   pendingFigures = [];         // fresh figure queue per turn
+  resetLiveFigureRegistry();   // fresh skeleton boxes per turn (in-turn titles still dedupe/repaint)
   think_turn_end();            // fresh thinking-strip state per turn
   live_title_seen = false;     // fresh title-frame tracking per turn
   streaming = true;
@@ -2090,6 +2532,10 @@ async function sendMessage() {
   const DELTA_PAINT_MS = 100;
   let delta_paint_timer = null;
   let delta_paint_first = true;
+  /* R1 paragraph reveal state for THIS streaming bubble: how many top-level
+     blocks were already painted (so only genuinely new blocks animate), and
+     the stagger budget cap so a burst of late deltas can't cascade wildly. */
+  let painted_blocks = 0;
   const paint_stream_bubble = () => {
     if (!bubble || !streaming) return;   // never resurrect a finished/aborted turn
     // convert inline [cit:...] markers to chips live, not only on the final
@@ -2098,6 +2544,23 @@ async function sendMessage() {
     let live_md = renderMd(cit_live.out);
     cit_live.chips.forEach((chip, i) => { live_md = live_md.split(`@@CIT${i}@@`).join(chip); });
     bubble.innerHTML = sanitize_html(live_md);
+    // Paragraph-by-paragraph reveal: fade/rise each newly appeared top-level
+    // block once, capped at BLOCK_STAGGER_MAX total delay. Existing blocks
+    // keep their settled state (no re-animation churn on every repaint).
+    try {
+      const kids = Array.from(bubble.children);
+      const fresh = kids.slice(painted_blocks);
+      if (painted_blocks === 0 && kids.length) {
+        // first paint paints instantly (streaming must feel immediate)
+      } else {
+        fresh.forEach((el, i) => {
+          if (reduced_motion.matches) return;   // instant fallback
+          el.style.animationDelay = Math.min(i * 90, 360) + 'ms';
+          el.classList.add('blk-in');
+        });
+      }
+      painted_blocks = kids.length;
+    } catch (e) {}
     render_math(false);
     box.scrollTop = box.scrollHeight;
   };
@@ -2124,9 +2587,13 @@ async function sendMessage() {
       if (!line.startsWith('data:')) return;
       try {
         const ev = JSON.parse(line.slice(5).trim());
-        // any real event (heartbeats excluded) proves the provider is alive
+        // any real event (heartbeats excluded) proves the provider is alive —
+        // including the backend lane's {type:'progress'} liveness frames;
+        // unknown frame types fall through every branch below and are ignored
+        // (forward-compatible). Progress frames also clear the stall chrome
+        // back to a quiet 'working…'.
         sse_last_event_at = Date.now();
-        recoverFromStall();
+        recoverFromStall(ev.type);
         if (ev.type === 'delta') {
           if (!bubble_started) {
             removeTypingIndicator(); bubble = addStreamingMessage(); bubble_started = true;
@@ -2198,7 +2665,12 @@ async function sendMessage() {
                 content: { title: a.title || 'LaTeX', source: a.latex || '', diagram_type: 'latex' },
                 validation: { status: 'validated' } });
             } else if (a.kind === 'figure' && a.html) {
-              pendingFigures.push({ title: a.title || 'Figure', html: a.html });
+              const ftitle = a.title || 'Figure';
+              // R3: reserve the figure box NOW (skeleton + honest 'drawing…'
+              // badge) so the layout never jumps when the content paints at
+              // turn-end; keyed by title so the flush repaints this same box.
+              ensureLiveFigureEntry(figureKey(ftitle), ++artifactCounter, `tr-fig-live-${artifactCounter}`);
+              pendingFigures.push({ title: ftitle, html: a.html });
             }
           }
         } else if (ev.type === 'buffered_text') {
@@ -2332,16 +2804,13 @@ async function sendMessage() {
   if (pendingFigures.length) {
     const figs = pendingFigures;
     pendingFigures = [];
-    figs.forEach(({ title, html }) => {
-      const wrap = document.createElement('div');
-      wrap.className = 'probe-wrap figure-wrap';
-      const card = buildFigureCard({ content: { title, html } }, { number: figs.indexOf(html) + 1 });
-      // staged reveal on mount: card rises, header settles, finished drawing
-      // surfaces. Class set BEFORE insertion so the reveal starts at first
-      // paint; CSS-only, skipped entirely under prefers-reduced-motion.
-      card.classList.add('fig-mounted');
-      wrap.appendChild(card);
-      box.appendChild(wrap);
+    figs.forEach(({ title, html }, i) => {
+      // R3: paint into the SAME reserved box (same key/title dedupes), so a
+      // fragment that arrived mid-stream swaps content in place with no
+      // resize jump. New titles mount their shell here.
+      const entry = ensureLiveFigureEntry(figureKey(title), ++artifactCounter, `tr-fig-${i}`);
+      paintFigureInto(entry, html);
+      entry.card.classList.add('fig-mounted');
     });
   }
   if (pendingCards.length) {
@@ -2608,15 +3077,11 @@ function chipsFromActions(actions) {
   }));
 }
 function refreshChipsForPhase() {
-  // Chips are bot-driven only, nothing hardcoded by phase. Cleared after each turn
-  // until the model emits new record_step_actions.
+  // Chips are bot-driven only (chipsFromActions from record_step_actions),
+  // nothing hardcoded by phase. The old injected "Ask your own questions"
+  // chip was redundant with the composer's own "Reply to Sage..." prompt and
+  // has been removed; an empty chip row pre-first-model-action is intended.
   setQuickChips([]);
-  // "You ask the questions" entry: always available once a lesson is underway.
-  const badge = document.getElementById('phase-badge');
-  const phase = (badge?.dataset.phase || '').toLowerCase();
-  if (['probe', 'plan', 'teach', 'remediate', 'check', 'final_quiz', 'complete'].includes(phase) && sessionId) {
-    setQuickChips([{ label: 'Ask your own questions', prompt: '', action: 'ask' }]);
-  }
 }
 
 /* Completion state: swap composer for a call-to-action hub */
@@ -2735,8 +3200,9 @@ async function loadSession(id) {
     // load) so history never duplicates.
     box.innerHTML = '';
     artifacts.length = 0;
+    resetLiveFigureRegistry();   // per-turn figure shells belong to the old session view
     document.getElementById('plan-artifacts')?.querySelectorAll('.artifact-card').forEach(el => el.remove());
-    diagramBody.querySelectorAll('.artifact-card').forEach(el => el.remove());
+    diagramBody.querySelectorAll('.artifact-card, .figure-wrap').forEach(el => el.remove());
     updateArtifactsCount();
     if (data.messages) data.messages.forEach(m => {
       const el = addMessage(m.role, m.role === 'assistant' ? stripAllQuestions(m.content, data.quiz) : m.content, m.role === 'assistant' ? {no_word_anim: true} : undefined);
@@ -2769,6 +3235,12 @@ async function loadSession(id) {
     }
     loadSessionsList();
     refreshChipsForPhase();
+    // R6: restore persisted artifacts (figures/quizzes/todo/latex) beside the
+    // history so a refresh doesn't wipe them; also re-apply the completion
+    // state (lesson-complete CTA/hub must return on reload). Both are best
+    //-effort and never block chat history rendering.
+    restoreArtifacts().catch(() => {});
+    updateCompletionState();
   } catch (e) { console.error('Failed to load session:', e); }
 }
 
