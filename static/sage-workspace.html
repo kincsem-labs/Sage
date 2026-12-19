@@ -532,7 +532,7 @@
 const API = '/api';
 const ARTIFACT_KIND = { DIAGRAM: 'mermaid', QUIZ: 'quiz', TODO: 'todo', FIGURE: 'figure' };
 const ARTIFACT_LOCAL_PREFIX = 'sage_artifact_';
-const TOOL_STATUS = { web_search: 'searching the web…', generate_mermaid: 'generating mermaid…', generate_study_plan: 'generating study plan…', generate_figure: 'drawing figure…', record_step_actions: 'recording next steps…' };
+const TOOL_STATUS = { web_search: 'searching the web…', generate_mermaid: 'generating mermaid…', generate_study_plan: 'generating study plan…', generate_figure: 'drawing figure…', record_step_actions: 'recording next steps…', run_probe: 'checking what you know…', run_final_quiz: 'writing final quiz…', check: 'quick check…', generate_check: 'quick check…' };
 let sessionId = new URLSearchParams(window.location.search).get('session');
 let sessionGoal = '';
 let currentSessionFiles = [];
@@ -1341,16 +1341,22 @@ function paintFigureInto(entry, html) {
   entry.painted = true;
 }
 
-/* ---- R3: live figure registry ----------------------------------------
-   One reserved box per figure TITLE within a turn. tool_result mounts the
-   skeleton IMMEDIATELY (space reserved, shimmer = honest "drawing…"), the
-   flush at turn end paints the real content into the SAME box. A repeated
-   fragment with an identical title repaints in place instead of stacking a
-   duplicate card — the layout never resize-jumps.
-
-   R7: figure cards mount in the RIGHT rail (same home as every other
-   artifact) so the left pane stays primarily chat text. */
+/* ---- R3/D3/D9: early generation skeletons in the artifacts rail ---------
+   The rail shows something CHANGING during any long generation, not just at
+   completion. Two mount points, both driven by frames the server already
+   emits (no new wire shapes):
+   - figure: tool_call/progress frame name generate_figure mounts a shimmering
+     figure shell immediately; the tool_result artifact adopts that same box
+     and the turn-end flush paints into it (no layout jump).
+   - quiz: tool_call/progress frame for run_probe / run_final_quiz / check /
+     generate_check mounts one or more shimmering quiz-card placeholders; when
+     the questions land they swap in place of the placeholders.
+   Figure boxes stay keyed by TITLE within a turn (identical titles repaint in
+   place instead of stacking duplicates). Cards mount in the RIGHT rail (R7)
+   so the left pane stays primarily chat text. */
 let liveFigureEntries = [];
+const QUESTION_GEN_TOOLS = ['run_probe', 'run_final_quiz', 'check', 'generate_check'];
+let liveGenSlots = [];                    // unfilled quiz skeleton slots this turn
 function figureKey(title) { return String(title || 'Figure').trim().toLowerCase(); }
 function ensureLiveFigureEntry(key, number, outputId) {
   let entry = liveFigureEntries.find(e => e.key === key);
@@ -1362,10 +1368,176 @@ function ensureLiveFigureEntry(key, number, outputId) {
   diagramBody.appendChild(wrap);          // right rail, not the chat column
   entry = { key, wrap, card, figbox: card._figbox, painted: false };
   liveFigureEntries.push(entry);
+  refreshRailEmpty();
   openArtifactsRail();
   return entry;
 }
-function resetLiveFigureRegistry() { liveFigureEntries = []; }
+function resetLiveFigureRegistry() { liveFigureEntries = []; liveGenSlots = []; }
+function quizKindFor(tool) {
+  if (tool === 'run_final_quiz') return 'final';
+  if (tool === 'check' || tool === 'generate_check') return 'check';
+  return 'probe';
+}
+/* Earliest hook for BOTH skeleton kinds: fires on the tool_call frame and on
+   every progress frame carrying the tool name (first wins; idempotent per
+   kind, so the 12s progress ticks never stack duplicates). */
+function noteGenerationTool(name) {
+  const tool = String(name || '');
+  if (!tool) return;
+  if (tool === 'generate_figure') {
+    if (!liveFigureEntries.some(e => e.key === '__pending_figure__')) {
+      ensureLiveFigureEntry('__pending_figure__', ++artifactCounter, `tr-fig-pending-${artifactCounter}`);
+    }
+    return;
+  }
+  if (QUESTION_GEN_TOOLS.includes(tool)) {
+    const kind = quizKindFor(tool);
+    if (!liveGenSlots.some(s => !s.filled && s.kind_label === kind)) ensureQuizSkeleton(kind);
+  }
+}
+/* Adopt the earliest pending figure shell for the real titled figure (the
+   tool_call-time placeholder carries a synthetic key; retagging it keeps the
+   shimmer -> paint swap inside ONE box). */
+function adoptPendingFigureEntry(realKey) {
+  const slot = liveFigureEntries.find(e => e.key === '__pending_figure__');
+  if (!slot) return null;
+  const existing = liveFigureEntries.find(e => e.key === realKey && e !== slot);
+  if (existing) { removeGenSlotWrap(slot); return existing; }
+  slot.key = realKey;
+  const heading = slot.card.querySelector('.artifact-card__title');
+  if (heading) heading.textContent = realKey.charAt(0).toUpperCase() + realKey.slice(1);
+  slot.card.dataset.outputId = `tr-fig-live-${artifactCounter}`;
+  return slot;
+}
+function removeGenSlotWrap(slot) {
+  liveFigureEntries = liveFigureEntries.filter(e => e !== slot);
+  liveGenSlots = liveGenSlots.filter(s => s !== slot);
+  if (slot.wrap.parentNode) slot.wrap.remove();
+  refreshRailEmpty();
+}
+function quizBadgeText(kind_label) {
+  return kind_label === 'final' ? 'final quiz' : kind_label === 'check' ? 'check' : 'probe';
+}
+/* Mount ONE shimmering quiz-placeholder card into the rail. Reuses the
+   figure-box skeleton primitive (shimmer bars + honest badge) so the motion
+   language matches figures exactly. */
+function buildQuizSkeletonCard(number, kind_label) {
+  const card = document.createElement('article');
+  card.className = 'artifact-card';
+  card.dataset.kind = 'quiz-skeleton';
+  card.setAttribute('aria-label', 'Questions generating');
+  const marker = document.createElement('span');
+  marker.className = 'artifact-card__marker';
+  marker.textContent = formatMarker(number);
+  const heading = document.createElement('h3');
+  heading.className = 'artifact-card__title';
+  heading.textContent = 'Questions';
+  const badge = document.createElement('span');
+  badge.className = 'artifact-card__badge';
+  badge.textContent = `${quizBadgeText(kind_label)}…`;
+  const header = document.createElement('header');
+  header.className = 'artifact-card__header';
+  header.appendChild(marker);
+  header.appendChild(heading);
+  header.appendChild(badge);
+  const content = document.createElement('div');
+  content.className = 'artifact-card__content';
+  const box = document.createElement('div');
+  box.className = 'artifact-figure-box';
+  box.style.minHeight = '140px';
+  const skel = document.createElement('div');
+  skel.className = 'fig-skeleton';
+  skel.setAttribute('aria-hidden', 'true');
+  skel.innerHTML = '<div class="fig-skeleton__bar"></div><div class="fig-skeleton__bar fig-skeleton__bar--mid"></div><div class="fig-skeleton__bar fig-skeleton__bar--short"></div>';
+  box.appendChild(skel);
+  content.appendChild(box);
+  card.appendChild(header);
+  card.appendChild(content);
+  return card;
+}
+function ensureQuizSkeleton(kind_label) {
+  const number = ++artifactCounter;
+  const wrap = document.createElement('div');
+  wrap.className = 'probe-wrap figure-wrap';
+  const card = buildQuizSkeletonCard(number, kind_label || 'probe');
+  wrap.appendChild(card);
+  diagramBody.appendChild(wrap);
+  const slot = { kind: 'quiz', kind_label: kind_label || 'probe', wrap, card, filled: false };
+  liveGenSlots.push(slot);
+  refreshRailEmpty();
+  openArtifactsRail();
+  return slot;
+}
+/* Rail copies of question batches carry ONLY stems + options: never
+   correct_index / explanation (D7-class guard - the graded outcome belongs to
+   the interactive chat card and to grading, not to a resting rail entry a
+   learner could peek at before answering). */
+function railSafeQuestions(items) {
+  return (Array.isArray(items) ? items : [])
+    .filter(q => q && q.question && Array.isArray(q.options) && q.options.length >= 2)
+    .map(q => ({ question: String(q.question), options: q.options.map(o => String(o)) }));
+}
+/* Fill the earliest unfilled quiz skeleton in place when its questions land
+   (prefers a slot whose kind matches). Returns true when a skeleton absorbed
+   the batch (chat keeps its interactive copy independently). */
+function fillQuizSkeleton(questions, kind_label) {
+  if (!Array.isArray(questions) || !questions.length) return false;
+  const slot = liveGenSlots.find(s => !s.filled && s.kind_label === kind_label)
+    || liveGenSlots.find(s => !s.filled);
+  if (!slot) return false;
+  slot.filled = true;
+  const wellFormed = railSafeQuestions(questions);
+  if (!wellFormed.length) return false;   // nothing renderable; skeleton stays for a later batch or clears at turn end
+  const number = ++artifactCounter;
+  const envelope = { content: { title: quizBadgeText(kind_label || slot.kind_label), questions: wellFormed } };
+  const card = buildQuizCard(envelope, { id: `tr-quiz-fill-${number}`, kind: ARTIFACT_KIND.QUIZ, number });
+  card.dataset.qkey = questionRailKey(questions);
+  artifacts.push({ id: `tr-quiz-fill-${number}`, kind: ARTIFACT_KIND.QUIZ, number, element: card });
+  slot.wrap.replaceChild(card, slot.card);
+  show_card(card);
+  updateArtifactsCount();
+  openArtifactsRail();
+  liveGenSlots = liveGenSlots.filter(s => s !== slot);
+  return true;
+}
+/* Turn end: any skeleton still shimmering was never fed (tool errored or the
+   frame stream missed it) - drop it so no eternal placeholder survives. */
+function clearUnfilledGenSlots() {
+  liveGenSlots.slice().forEach(slot => {
+    if (!slot.filled) removeGenSlotWrap(slot);
+  });
+}
+/* D4: probe/check/final-quiz batches get a persisted-looking artifact entry in
+   the RIGHT rail (same card home as figures), while chat keeps the
+   interactive one-at-a-time cards. Keyed by question ids so a reload or a
+   repeated frame never stacks duplicates. Server-side durability for these
+   questions rides quiz_questions (GET /sessions/{id}.quiz, re-rendered by
+   loadSession); generated_outputs never carries probe rows - noted for the
+   manager, no new wire shape invented here. */
+function questionRailKey(items) {
+  return (Array.isArray(items) ? items : [])
+    .map(q => String((q && (q.question_id || q.id)) || (q && q.question) || ''))
+    .join('|');
+}
+function mountQuestionRailMirror(items, kind_label) {
+  if (!Array.isArray(items) || !items.length) return null;
+  const safe = railSafeQuestions(items);
+  if (!safe.length) return null;
+  const qkey = questionRailKey(items);
+  const existing = diagramBody.querySelectorAll('.artifact-card[data-kind="quiz"][data-qkey]');
+  for (const el of existing) { if (el.dataset.qkey === qkey) return null; }
+  const number = ++artifactCounter;
+  const envelope = { content: { title: quizBadgeText(kind_label), questions: safe } };
+  const card = buildQuizCard(envelope, { id: `tr-quiz-mirror-${number}`, kind: ARTIFACT_KIND.QUIZ, number });
+  card.dataset.qkey = qkey;
+  card.setAttribute('aria-label', `${quizBadgeText(kind_label)} questions`);
+  artifacts.push({ id: `tr-quiz-mirror-${number}`, kind: ARTIFACT_KIND.QUIZ, number, element: card });
+  diagramBody.appendChild(card);
+  show_card(card);
+  updateArtifactsCount();
+  openArtifactsRail();
+  return card;
+}
 
 function buildTodoCard(envelope, artifact) {
   const card = document.createElement('article');
@@ -2648,19 +2820,29 @@ async function sendMessage() {
           // Reasoning feeds the collapsible subtext strip (collapsed by default,
           // auto-expands on long silence/length, textContent-only rendering).
           think_note(ev.thinking);
+        } else if (ev.type === 'progress') {
+          // Liveness frames (every ~12s inside a running tool): clear stall
+          // chrome AND give generation tools their earliest rail skeleton —
+          // for long generate_figure runs this can land minutes before the
+          // tool_result artifact does.
+          noteGenerationTool(ev.name);
         } else if (ev.type === 'tool_call') {
           setTurnStatus(tool_status_text(ev));
+          noteGenerationTool(ev.name);
         } else if (ev.type === 'tool_result') {
           setTurnStatus('');
           if (ev.grade) applyLiveGrade(ev.grade);
           if (ev.name === 'run_probe' && Array.isArray(ev.questions) && ev.questions.length) {
+            fillQuizSkeleton(ev.questions, 'probe');
             pendingCards.push({ items: ev.questions, kind: 'probe' });
           } else if (ev.name === 'check' && Array.isArray(ev.questions) && ev.questions.length) {
             // server-orchestrated continue fires its check through this event
+            fillQuizSkeleton(ev.questions, 'check');
             pendingCards.push({ items: ev.questions, kind: 'check' });
           } else if (ev.name === 'start_review' && Array.isArray(ev.review_cards) && ev.review_cards.length) {
             pendingReviewCards = pendingReviewCards.concat(ev.review_cards);
           } else if (ev.name === 'run_final_quiz' && Array.isArray(ev.questions) && ev.questions.length) {
+            fillQuizSkeleton(ev.questions, 'final');
             pendingCards.push({ items: ev.questions, kind: 'final' });
           } else if (ev.name === 'build_plan') {
             // Refresh sidebar plan list immediately (don't wait for page reload)
@@ -2683,10 +2865,11 @@ async function sendMessage() {
                 validation: { status: 'validated' } });
             } else if (a.kind === 'figure' && a.html) {
               const ftitle = a.title || 'Figure';
-              // R3: reserve the figure box NOW (skeleton + honest 'drawing…'
-              // badge) so the layout never jumps when the content paints at
-              // turn-end; keyed by title so the flush repaints this same box.
-              ensureLiveFigureEntry(figureKey(ftitle), ++artifactCounter, `tr-fig-live-${artifactCounter}`);
+              // D3: adopt the early tool_call-time skeleton when one is
+              // shimmering (no second mount, no jump); otherwise reserve the
+              // box now so the layout still never jumps at turn-end paint.
+              let entry = adoptPendingFigureEntry(figureKey(ftitle));
+              if (!entry) entry = ensureLiveFigureEntry(figureKey(ftitle), ++artifactCounter, `tr-fig-live-${artifactCounter}`);
               pendingFigures.push({ title: ftitle, html: a.html });
             }
           }
