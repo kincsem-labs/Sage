@@ -271,6 +271,20 @@
 @media (prefers-reduced-motion: reduce){
   .figure-wrap .artifact-card.fig-mounted,.figure-wrap .artifact-card.fig-mounted .artifact-card__header,.figure-wrap .artifact-card.fig-mounted .artifact-card__figure{animation:none}
 }
+/* ---- R1: paragraph-by-paragraph answer reveal ------------------------
+   New top-level blocks inside a rendered assistant bubble fade/rise in one
+   by one (the delta renderer re-renders markdown repeatedly; newly appeared
+   blocks get .blk-in with a small stagger cap so late deltas don't cascade
+   chaotically). Reuses the house easing (--dur/--ease + msgIn-family
+   keyframes) — no second animation system. Class-gated: without the class
+   everything is simply visible, so a missed hook can never hide content. */
+.blk-in{animation:sageBlockRise 420ms var(--ease) both}
+@keyframes sageBlockRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){
+  .blk-in{animation:none}
+  .figure-wrap .artifact-card.fig-mounted,.figure-wrap .artifact-card.fig-mounted .artifact-card__header,.figure-wrap .artifact-card.fig-mounted .artifact-card__figure{animation:none}
+  .think-strip__body{scroll-behavior:auto}
+}
 @keyframes sageOptSlide{to{opacity:1;transform:translateX(0)}}
 .artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option{opacity:0;transform:translateX(12px);animation:sageOptSlide 350ms var(--ease) forwards}
 .artifact-card[data-kind="quiz"].visible .artifact-card__quiz-option:nth-child(1){animation-delay:1100ms}
@@ -537,7 +551,15 @@ const sidebar = document.getElementById('sidebar');
 const backdrop = document.getElementById('sidebar-backdrop');
 const menu_btn = document.getElementById('menu-btn');
 const mobile_query = window.matchMedia('(max-width: 1023px)');
-const reduced_motion = { matches: false }; // animations force-enabled
+// R1 contract: honor prefers-reduced-motion with an instant fallback. Kept as
+// a live object so later reads see changes; defaults to animations-on when
+// matchMedia is unavailable.
+const reduced_motion = (() => {
+  try {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    return { get matches() { return mq.matches; } };
+  } catch (e) { return { matches: false }; }
+})();
 function reconcile_sidebar() {
   try{
     if (!sidebar || !backdrop || !menu_btn) return;
@@ -811,8 +833,7 @@ function addMessage(role, content, options = {}) {
    d.innerHTML = html;
   if (options._raw) d.querySelector('.msg__bubble').dataset.rawContent = options._raw;
   box.appendChild(d);
-  if (role === 'assistant' && !options.no_word_anim) { renderChatMermaid(d); render_math(true).then(() => { const bubble=d.querySelector('.msg__bubble'); if(bubble) wrapWords(bubble); }); }
-  else if (role === 'assistant') { render_math(true); renderChatMermaid(d); }
+  if (role === 'assistant') { renderChatMermaid(d); render_math(true); }
   box.scrollTop = box.scrollHeight;
   return d;
 }
@@ -1351,6 +1372,20 @@ function setComposerError(message) {
 function setComposerStatus(message) {
   composerStatus.textContent = message;
 }
+/* Cross-fade a status line's text instead of popping it. R1: only fade when
+   the text actually changes and the element is already live; reduced-motion
+   skips the animation entirely. */
+function status_set_text(el, message) {
+  if (!el) return;
+  const msg = String(message == null ? '' : message);
+  if (el.textContent === msg) return;
+  el.textContent = msg;
+  try {
+    el.classList.remove('status-fade');
+    void el.offsetWidth;              // restart the fade even on rapid changes
+    el.classList.add('status-fade');
+  } catch (e) {}
+}
 /* Turn/tool status renders where Sage's reply lands — in the assistant
    message area — not in the composer toolbar above the input. Before the
    first token it sits in the typing placeholder's .thinking-status; once
@@ -1369,12 +1404,12 @@ function setTurnStatus(message) {
         sl.className = 'tool-status-line';
         streaming_msg.appendChild(sl);
       }
-      sl.textContent = message;
+      status_set_text(sl, message);
     } else {
       let ind = document.getElementById('typing-indicator');
       if (!ind) { ind = addTypingIndicator(); ind.dataset.turn_status = '1'; }
       const st = ind.querySelector('.thinking-status');
-      if (st) st.textContent = message;
+      if (st) status_set_text(st, message);
     }
     box.scrollTop = box.scrollHeight;
     return;
@@ -2207,6 +2242,10 @@ async function sendMessage() {
   const DELTA_PAINT_MS = 100;
   let delta_paint_timer = null;
   let delta_paint_first = true;
+  /* R1 paragraph reveal state for THIS streaming bubble: how many top-level
+     blocks were already painted (so only genuinely new blocks animate), and
+     the stagger budget cap so a burst of late deltas can't cascade wildly. */
+  let painted_blocks = 0;
   const paint_stream_bubble = () => {
     if (!bubble || !streaming) return;   // never resurrect a finished/aborted turn
     // convert inline [cit:...] markers to chips live, not only on the final
@@ -2215,6 +2254,23 @@ async function sendMessage() {
     let live_md = renderMd(cit_live.out);
     cit_live.chips.forEach((chip, i) => { live_md = live_md.split(`@@CIT${i}@@`).join(chip); });
     bubble.innerHTML = sanitize_html(live_md);
+    // Paragraph-by-paragraph reveal: fade/rise each newly appeared top-level
+    // block once, capped at BLOCK_STAGGER_MAX total delay. Existing blocks
+    // keep their settled state (no re-animation churn on every repaint).
+    try {
+      const kids = Array.from(bubble.children);
+      const fresh = kids.slice(painted_blocks);
+      if (painted_blocks === 0 && kids.length) {
+        // first paint paints instantly (streaming must feel immediate)
+      } else {
+        fresh.forEach((el, i) => {
+          if (reduced_motion.matches) return;   // instant fallback
+          el.style.animationDelay = Math.min(i * 90, 360) + 'ms';
+          el.classList.add('blk-in');
+        });
+      }
+      painted_blocks = kids.length;
+    } catch (e) {}
     render_math(false);
     box.scrollTop = box.scrollHeight;
   };
