@@ -4,6 +4,6 @@
   "type": "module",
   "dependencies": {
     "dompurify": "3.5.1",
-    "mermaid": "12.4.1"
+    "mermaid": "13.0.0"
   }
 }
