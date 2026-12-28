@@ -4,11 +4,11 @@
 # Dev/test-only packages live in requirements-dev.txt and are NOT installed
 # in the Docker image.
 
-fastapi==0.168.3
+fastapi==0.168.4
 uvicorn[standard]==0.58.0
 pydantic==2.14.4
 pydantic-settings==2.16.4
-python-multipart==0.0.36
+python-multipart==0.0.37
 httpx==0.29.0
 ollama==0.6.5
 pymupdf==2.3
