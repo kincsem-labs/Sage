@@ -11,8 +11,8 @@ Sage is an adaptive AI tutor. It ingests your study files, teaches you clearly, 
 
 ## Learning
 
-- [[02-learning-loop|How Sage teaches]]: the tutoring arc of probe, planning, dense teaching, a full final quiz, and re-teaching what didn't stick.
-- [[08-latex-notes|LaTeX notes]]: point Sage at a LaTeX notes folder and it ingests, pairs, and quizzes over your notes.
+- [[learning-loop|How Sage teaches]]: the tutoring arc of probe, planning, dense teaching, a full final quiz, and re-teaching what didn't stick.
+- [[latex-notes|LaTeX notes]]: point Sage at a LaTeX notes folder and it ingests, pairs, and quizzes over your notes.
 
 ## Run & operate
 

@@ -35,7 +35,7 @@ flowchart TB
     style A3 fill:#191724,stroke:#f6c177
 ```
 
-Question cards: content-based multiple choice with an "I don't know" option. Every graded question also schedules a spaced-repetition card behind the scenes ([[02-learning-loop|How Sage teaches]]).
+Question cards: content-based multiple choice with an "I don't know" option. Every graded question also schedules a spaced-repetition card behind the scenes ([[learning-loop|How Sage teaches]]).
 
 The mode toggle (strict / normal) sits above the reply box on both pages.
 

@@ -67,4 +67,4 @@ sequenceDiagram
 ```
 
 ## See also
-- [[02-learning-loop|How Sage teaches]]
+- [[learning-loop|How Sage teaches]]
