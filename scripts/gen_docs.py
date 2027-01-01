@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Generate Sage Quartz content: index + the LaTeX-notes page.
+"""Generate the LaTeX-notes Quartz page.
 
 The LaTeX-notes mermaid source is inlined below, then wrapped into a Quartz
-page with an `index.md` of [[wikilinks]] so the Obsidian-style graph edges
-populate. The other public pages (how-Sage-teaches, setup, ui, security,
-environment) are hand-written prose in `docs/` and are only linked here, not
-generated.
+page. The index and the other public pages (learning-loop, setup, ui,
+security, environment, architecture) are hand-written prose in `docs/` and
+are not generated here.
 
 Run from repo root: .venv/bin/python scripts/gen_docs.py
 """
@@ -20,10 +19,10 @@ OUT = DOCS  # pages are emitted into docs/ (Quartz builds -d ../docs)
 
 DIAGRAMS = [
     {
-        "slug": "08-latex-notes",
+        "slug": "latex-notes",
         "title": "LaTeX notes",
         "desc": "LaTeX-notes integration: folder watch, same-stem pairing, notes quiz.",
-        "see_also": ["02-learning-loop"],
+        "see_also": ["learning-loop"],
         "mmd": """%% LaTeX-notes integration, part 1: folder watch
 flowchart LR
     NOTES["Notes folders (SAGE_WATCH_DIRS)<br/>subject/ subfolders · .tex + .pdf"]
@@ -84,9 +83,9 @@ sequenceDiagram
 ]
 
 PROSE = [
-    ("02-learning-loop", "How Sage teaches",
+    ("learning-loop", "How Sage teaches",
      "the tutoring arc of probe, planning, dense teaching, a full final quiz, and re-teaching what didn't stick."),
-    ("08-latex-notes", "LaTeX notes",
+    ("latex-notes", "LaTeX notes",
      "point Sage at a LaTeX notes folder and it ingests, pairs, and quizzes over your notes."),
     ("setup", "Setup & deployment",
      "requirements, the .env file, one-command start, and LAN & Tailscale access."),
@@ -122,30 +121,8 @@ def main() -> None:
         page = wrap(d["title"], d["desc"], code, d["see_also"])
         (OUT / f"{d['slug']}.md").write_text(page)
         print(f"wrote {d['slug']}.md")
-
-    learn = "\n".join(
-        f"- [[{slug}|{title}]]: {desc}" for slug, title, desc in PROSE
-        if slug in ("02-learning-loop", "08-latex-notes")
-    )
-    operate = "\n".join(
-        f"- [[{slug}|{title}]]: {desc}" for slug, title, desc in PROSE
-        if slug not in ("02-learning-loop", "08-latex-notes")
-    )
-    index = (
-        "---\ntitle: Sage\ndescription: \"Sage, an adaptive AI tutoring assistant\"\n---\n"
-        "# Sage\n\n"
-        "> **This project is not complete.** Under active development: PDF viewer, citations,\n"
-        "> probe, plan/re-teach, per-card LaTeX, final-quiz loop are rough. Breaking changes likely.\n\n"
-        "Sage is an adaptive AI tutor. It ingests your study files, teaches you "
-        "clearly, checks what stuck with a final quiz, and re-teaches the gaps. "
-        "Run it yourself and use it for whatever you're studying.\n\n"
-        "## Learning\n\n"
-        f"{learn}\n\n"
-        "## Run & operate\n\n"
-        f"{operate}\n"
-    )
-    (OUT / "index.md").write_text(index)
-    print("wrote index.md")
+    # index.md and the other public pages are hand-written prose in docs/ and
+    # are not regenerated here.
 
 
 if __name__ == "__main__":
