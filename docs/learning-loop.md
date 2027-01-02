@@ -79,7 +79,17 @@ The sidebar mastery panel draws $c$ per topic plus the fading badge.
 
 Toggle with the mode button above the reply box (see [[ui|Using the web UI]]).
 
+## Screenshots
+
+A diagnostic probe on gyroscope physics, answers graded live with correct and incorrect coloring:
+
+![A diagnostic probe on gyroscope physics, answers graded live with correct and incorrect coloring](img/probe.gif)
+
+A teaching turn on torque and precession, with formulas and citation chips:
+
+![A teaching turn on torque and precession, with formulas and citation chips](img/teach.gif)
+
 ## See also
 - [[index|Sage]]
 - [[ui|Using the web UI]]
-- [[08-latex-notes|LaTeX notes]]
+- [[latex-notes|LaTeX notes]]
